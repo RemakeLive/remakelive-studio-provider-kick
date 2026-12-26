@@ -131,7 +131,7 @@ async fn fetch_token(client: &reqwest::Client, client_id: &str) -> Result<String
         .and_then(|t| t.as_str())
         .filter(|t| !t.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| format!("Kick {} returned no token: {value}", Stage::Token.label()))
+        .ok_or_else(|| format!("Kick {} returned no token", Stage::Token.label()))
 }
 
 async fn await_reply(
@@ -197,7 +197,12 @@ fn is_server_ping(value: &Value) -> bool {
 }
 
 fn reply_error(value: &Value) -> Option<String> {
-    value.get("error").map(|e| e.to_string())
+    value
+        .get("error")
+        .map(|error| match error.get("code").and_then(Value::as_u64) {
+            Some(code) => format!("server code {code}"),
+            None => "unspecified server error".to_owned(),
+        })
 }
 
 async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, String> {
@@ -259,14 +264,9 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| {
-            let providers: Vec<&str> = connections
-                .iter()
-                .filter_map(|c| c.get("provider").and_then(Value::as_str))
-                .collect();
             format!(
-                "Kick {} returned no Centrifugo connection (providers: {})",
-                Stage::Negotiate.label(),
-                providers.join(", ")
+                "Kick {} returned no Centrifugo connection",
+                Stage::Negotiate.label()
             )
         })?;
 
@@ -290,12 +290,8 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
     }
     let connect = reply
         .get("connect")
-        .ok_or_else(|| {
-            format!(
-                "Kick {} returned no connect reply: {reply}",
-                Stage::Connect.label()
-            )
-        })?
+        .filter(|value| value.is_object())
+        .ok_or_else(|| format!("Kick {} returned no connect reply", Stage::Connect.label()))?
         .clone();
     let refresh_at = refresh_deadline(&connect);
     let idle = Duration::from_secs(
@@ -317,13 +313,6 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
         .await
         .map_err(|e| format!("Kick {} send failed: {e}", Stage::Subscribe.label()))?;
     let reply = await_reply(&mut socket, 2, &mut pending).await?;
-    if let Some(error) = reply_error(&reply) {
-        return Err(format!(
-            "Kick {} rejected for '{channel}': {error}",
-            Stage::Subscribe.label()
-        ));
-    }
-
     require_subscription(&reply)?;
     Ok(spawn_reader(room, move |tx, counter| {
         read_loop(
@@ -379,6 +368,12 @@ fn push_payload(publication: &Value) -> Option<String> {
 }
 
 fn require_subscription(reply: &Value) -> Result<(), String> {
+    if let Some(error) = reply_error(reply) {
+        return Err(format!(
+            "Kick {} rejected: {error}",
+            Stage::Subscribe.label()
+        ));
+    }
     if !reply.get("subscribe").is_some_and(Value::is_object) {
         return Err("Kick chat subscription was not acknowledged".into());
     }
@@ -530,10 +525,7 @@ mod tests {
         let other = json!({"data": {"event": "App\\Events\\Other", "data": "{}"}});
         assert!(push_payload(&other).is_none());
         let reply = json!({"id": 2, "error": {"code": 103, "message": "bad channel"}});
-        assert_eq!(
-            reply_error(&reply).as_deref(),
-            Some("{\"code\":103,\"message\":\"bad channel\"}")
-        );
+        assert_eq!(reply_error(&reply).as_deref(), Some("server code 103"));
     }
 
     #[test]
@@ -561,20 +553,25 @@ mod tests {
         assert!(refresh_deadline(&json!({"expires":false})).is_none());
     }
 
+    async fn loopback_socket() -> (super::Socket, super::WebSocketStream<super::TcpStream>) {
+        use super::*;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::join!(
+            async { connect_async(format!("ws://{addr}")).await.unwrap().0 },
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap()
+            }
+        )
+    }
+
     #[tokio::test]
     async fn idle_socket_is_released_on_disconnect_and_cancellation() {
         use super::*;
         for cancel in [false, true, false] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let (socket, mut server) = tokio::join!(
-                async { connect_async(format!("ws://{addr}")).await.unwrap().0 },
-                async {
-                    tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-                        .await
-                        .unwrap()
-                }
-            );
+            let (socket, mut server) = loopback_socket().await;
             let connection = spawn_reader(42, move |tx, lost| {
                 read_loop(
                     socket,
@@ -604,20 +601,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unacknowledged_or_rejected_subscription_never_starts_a_session() {
+        use super::*;
+        let (mut socket, mut server) = loopback_socket().await;
+        for reply in [
+            json!({"id":2}),
+            json!({"id":2,"subscribe":false}),
+            json!({"id":2,"subscribe":{},"error":{"code":103,"message":"fixture body"}}),
+        ] {
+            server.send(Message::Text(reply.to_string())).await.unwrap();
+            let frame = timeout(
+                Duration::from_secs(2),
+                await_reply(&mut socket, 2, &mut None),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let reason = require_subscription(&frame).unwrap_err();
+            assert!(reason.contains("subscription"));
+            assert!(!reason.contains("fixture body"));
+        }
+        server.close(None).await.unwrap();
+        assert!(timeout(
+            Duration::from_secs(2),
+            await_reply(&mut socket, 2, &mut None)
+        )
+        .await
+        .unwrap()
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn full_queue_counts_drops_and_keeps_order_until_remote_disconnect() {
+        use super::*;
+        let (socket, mut server) = loopback_socket().await;
+        let mut connection = spawn_reader(42, move |tx, lost| {
+            read_loop(
+                socket,
+                tx,
+                lost,
+                http_client().unwrap(),
+                guest_id(),
+                None,
+                Duration::from_secs(60),
+                None,
+            )
+        });
+        let capacity = connection.messages.max_capacity();
+        let excess = 5;
+        let batch = (0..capacity + excess)
+            .map(|id| json!({"push":{"pub":{"data":{"id":id}}}}).to_string())
+            .chain([json!({"push":{"disconnect":{}}}).to_string()])
+            .collect::<Vec<_>>()
+            .join("\n");
+        server.send(Message::Text(batch)).await.unwrap();
+        timeout(Duration::from_secs(2), &mut connection.closed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(connection.lost.load(Ordering::Relaxed), excess as u64);
+        for id in 0..capacity {
+            assert_eq!(
+                connection.messages.try_recv().unwrap(),
+                json!({"id":id}).to_string()
+            );
+        }
+        assert!(connection.messages.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn subscribe_keeps_batched_chat_and_idle_connections_expire() {
         use super::*;
-        use tokio::net::TcpListener;
         assert!(require_subscription(&json!({"id":2})).is_err());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (mut socket, mut server) = tokio::join!(
-            async { connect_async(format!("ws://{addr}")).await.unwrap().0 },
-            async {
-                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
-                    .await
-                    .unwrap()
-            }
-        );
+        let (mut socket, mut server) = loopback_socket().await;
         server
             .send(Message::Text(
                 "{\"id\":2,\"subscribe\":{}}\n{\"push\":{\"pub\":{\"data\":{\"id\":1}}}}".into(),
