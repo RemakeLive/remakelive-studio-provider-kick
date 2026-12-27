@@ -30,25 +30,48 @@ def fixture():
 
 def stage_desktop(portable, home, env, twitch=True):
     """Create a disposable release layout without modifying the original package."""
-    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
-        raise RuntimeError("Desktop smoke requires Linux with an isolated X11 display")
+    windows = sys.platform == "win32"
+    if not windows and (sys.platform != "linux" or not os.environ.get("DISPLAY")):
+        raise RuntimeError("Desktop smoke requires Windows or Linux with an isolated X11 display")
     app = home / "app"
     app.mkdir()
-    for name in ("tiktools-desktop", "tiktools-toolchain"):
+    suffix = ".exe" if windows else ""
+    for name in ("tiktools-desktop" + suffix, "tiktools-toolchain" + suffix):
         shutil.copy2(portable / name, app / name)
     shutil.copytree(portable / "web", app / "web")
     (app / "providers").mkdir()
     if twitch:
         shutil.copytree(portable / "providers" / TWITCH, app / "providers" / TWITCH)
     (app / "plugins").mkdir()
+    env["TIKTOOLS_BUNDLED_PROVIDERS_DIR"] = str(app / "providers")
+    if windows:
+        temp = home / "temp"
+        temp.mkdir(exist_ok=True)
+        env.update(TMP=str(temp), TEMP=str(temp), WEBVIEW2_USER_DATA_FOLDER=str(home / "webview"))
+        return [app / "tiktools-desktop.exe"]
+
     (home / "runtime").mkdir(mode=0o700)
     for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG"):
         if key in os.environ:
             env[key] = os.environ[key]
     env.update(GIO_USE_VFS="local", GDK_BACKEND="x11", XDG_RUNTIME_DIR=str(home / "runtime"),
-               LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1",
-               TIKTOOLS_BUNDLED_PROVIDERS_DIR=str(app / "providers"))
+               LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1")
     return [app / "tiktools-desktop"]
+
+
+def remove_webview_profile(home):
+    # WebView2 can hold and delete cache files after the desktop exits.
+    # Python 3.12 also raises if a child vanishes during rmtree.
+    profile = home / "webview"
+    deadline = time.monotonic() + 10
+    while profile.exists():
+        try:
+            shutil.rmtree(profile)
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (2, 3, 5, 32, 145) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
 
 
 def check_session(output, started, stream):
@@ -217,7 +240,7 @@ def run(cli, home, desktop, linked, ui=None, twitch=True, adapter=None):
             wait(ready)
             if desktop:
                 log = home / "logs/tiktools.log"
-                wait(lambda: log.exists() and "WebView frontend-ready" in log.read_text())
+                wait(lambda: log.exists() and "WebView frontend-ready" in log.read_text(encoding="utf-8", errors="replace"))
             check_inventory(installed)
 
         wait_ready()
@@ -320,9 +343,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--link", action="store_true", help="Exercise a local link without a publisher key")
-    parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux TikTools portable directory")
+    parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux or Windows TikTools portable directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        result = run(args.cli.resolve(strict=True), Path(folder), args.desktop, args.link)
+        home = Path(folder)
+        try:
+            result = run(args.cli.resolve(strict=True), home, args.desktop, args.link)
+        finally:
+            if sys.platform == "win32" and args.desktop:
+                remove_webview_profile(home)
     print(json.dumps(dict(result, source="local" if args.link else "installed",
                           host="desktop" if args.desktop else "headless")))

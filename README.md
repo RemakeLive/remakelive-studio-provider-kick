@@ -75,7 +75,7 @@ The final JSON line reports the host and source, the time from the connect
 command to the host’s first session timestamp, the loss count, idle disconnect
 time and host shutdown time in milliseconds. These are local test timings.
 
-On Linux, test the same lifecycle through a packaged desktop with Twitch
+On Linux or Windows, test the same lifecycle through a packaged desktop with Twitch
 present and TikTok absent. Use an extracted, trusted x86-64 portable package
 and a matching CLI. The check copies only the required files to its temporary
 profile and waits for the actual WebView on both launches. It verifies the
@@ -85,6 +85,18 @@ or active desktop session is needed.
 ```sh
 dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py /path/to/tiktools --desktop /path/to/TikTools
 ```
+
+On a disposable Windows x64 runner with WebView2 installed, use PowerShell.
+
+```powershell
+python -B scripts/host-smoke.py C:\tools\tiktools.exe --desktop C:\portable\TikTools
+```
+
+The Windows desktop check verifies the portable archive against a pinned
+SHA-256 and runs both installation modes. The signing key created in the
+temporary profile is only for the fixture. The check uses the real desktop
+and named pipe with simulated chat. It does not validate guest access or
+authorize distribution.
 
 For the interactive Linux check, install PyGObject with the AT-SPI 2.0
 typelib, the AT-SPI registry daemon, dbus-run-session, xvfb-run, xauth and
