@@ -33,7 +33,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub async fn close(mut self) {
+    pub fn stop_reader(&mut self) {
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -572,7 +572,7 @@ mod tests {
         use super::*;
         for cancel in [false, true, false] {
             let (socket, mut server) = loopback_socket().await;
-            let connection = spawn_reader(42, move |tx, lost| {
+            let mut connection = spawn_reader(42, move |tx, lost| {
                 read_loop(
                     socket,
                     tx,
@@ -588,7 +588,7 @@ mod tests {
             if cancel {
                 drop(connection);
             } else {
-                connection.close().await;
+                connection.stop_reader();
             }
             let closed = timeout(Duration::from_secs(2), server.next())
                 .await

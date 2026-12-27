@@ -37,7 +37,7 @@ pub fn run() -> std::io::Result<()> {
                 .send(tiktools_provider_sdk::Frame::Rooms { result })
                 .await;
         }
-        session.subscribe(request, subscribe).await
+        session.subscribe_cooperative(request, subscribe).await
     }));
     // Tokio stdin and libcurl can outlive the one request served by this process.
     runtime.shutdown_background();
@@ -60,6 +60,17 @@ async fn push(session: &mut Session, msg: Message) -> Result<(), ProviderError> 
         .map_err(|_| ProviderError::Task("Host disconnected".into()))
 }
 
+async fn finish(session: &mut Session, stream: String) -> Result<(), ProviderError> {
+    push(
+        session,
+        Message::SessionEnd {
+            stream,
+            error: None,
+        },
+    )
+    .await
+}
+
 async fn subscribe(
     session: &mut Session,
     stream: String,
@@ -70,6 +81,10 @@ async fn subscribe(
     let mut room = None;
     let mut last_error: Option<String> = None;
     let mut seen = VecDeque::new();
+    // Keep the same pending stdin read for the whole subscription. Never
+    // cancel a partial frame write when the host closes its request pipe.
+    let eof = Session::closed();
+    tokio::pin!(eof);
     for attempt in 0..=3 {
         if attempt > 0 {
             let delay = 1000u64 << (attempt - 1);
@@ -84,9 +99,23 @@ async fn subscribe(
                 },
             )
             .await?;
-            sleep(Duration::from_millis(delay)).await;
+            tokio::select! {
+                biased;
+                () = &mut eof => return finish(session, stream).await,
+                () = sleep(Duration::from_millis(delay)) => {},
+            }
         }
-        let mut connection = match transport::connect(channel.clone()).await {
+        let result = tokio::select! {
+            biased;
+            () = &mut eof => {
+                if room.is_none() {
+                    return Ok(());
+                }
+                return finish(session, stream).await;
+            }
+            result = transport::connect(channel.clone()) => result,
+        };
+        let mut connection = match result {
             Ok(connection) => connection,
             Err(error) => {
                 warn!("Kick connect failed for '{channel}': {error}");
@@ -99,7 +128,7 @@ async fn subscribe(
         };
         if room.is_some_and(|old| old != connection.room) {
             last_error = Some("resolved chatroom changed during reconnect".into());
-            connection.close().await;
+            connection.stop_reader();
             break;
         }
         last_error = None;
@@ -128,13 +157,22 @@ async fn subscribe(
             }
         };
         push(session, start).await?;
+        let mut stopping = false;
         loop {
             let data = tokio::select! {
                 // The reader can finish while its bounded queue still has messages.
                 // Drain it before reconnecting, even when both futures are ready.
                 biased;
+                () = &mut eof, if !stopping => {
+                    stopping = true;
+                    connection.stop_reader();
+                    continue;
+                }
                 Some(data) = connection.messages.recv() => Some(data),
-                _ = &mut connection.closed => None,
+                result = &mut connection.closed => {
+                    result.map_err(|_| ProviderError::Task("Kick reader exited unexpectedly".into()))?;
+                    None
+                },
             };
             let lost = connection.lost.swap(0, Ordering::Relaxed);
             if lost > 0 {
@@ -171,7 +209,9 @@ async fn subscribe(
             )
             .await?;
         }
-        connection.close().await;
+        if stopping {
+            return finish(session, stream).await;
+        }
     }
     let message = match last_error {
         Some(error) => format!("Kick chat disconnected: {error}"),

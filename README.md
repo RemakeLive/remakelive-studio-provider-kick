@@ -62,6 +62,19 @@ data, and that restarting clears the preview and its timestamp. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
 
+On host EOF the adapter stops the chat reader, drains queued events and
+reports any remaining losses before acknowledging the end of the session.
+This uses the SDK's opt-in cooperative subscription handler.
+
+Add `--link` to run the same chat and restart checks using a local development
+link. This mode uses the repository manifest next to the synthetic executable,
+skips signing and rollback, then unlinks it and verifies the next host start.
+Both modes observe the session and gap streams. They require one connection ID
+through reconnect, a gap reporting the two simulated losses, and a clean end.
+The final JSON line reports the host and source, the time from the connect
+command to the host’s first session timestamp, the loss count, idle disconnect
+time and host shutdown time in milliseconds. These are local test timings.
+
 On Linux, test the same lifecycle through a packaged desktop with Twitch
 present and TikTok absent. Use an extracted, trusted x86-64 portable package
 and a matching CLI. The check copies only the required files to its temporary

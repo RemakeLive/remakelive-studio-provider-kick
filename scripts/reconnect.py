@@ -26,7 +26,9 @@ def check(child, channel):
     child.stdin.flush()
     started = False
     attempt = 0
-    while True:
+    closing = False
+    ended = False
+    while not ended:
         batch = frame(child.stdout)
         if batch["kind"] == "failure":
             raise RuntimeError("Guest access failed")
@@ -41,6 +43,15 @@ def check(child, channel):
                     raise RuntimeError("Missing room ID")
                 started = True
                 continue
+            if ended:
+                raise RuntimeError("Message after session end")
+            if closing:
+                if kind in ("event", "gap"):
+                    continue
+                if kind != "session_end" or item.get("error") is not None:
+                    raise RuntimeError("Unclean session end")
+                ended = True
+                continue
             if kind in ("event", "gap") and not attempt:
                 continue
             if kind != "session_state":
@@ -53,10 +64,11 @@ def check(child, channel):
                 continue
             if state == "connected" and attempt and item["reconnectAttempt"] == attempt:
                 child.stdin.close()
-                if child.wait(timeout=4) != 0:
-                    raise RuntimeError("Host EOF shutdown failed")
-                return
+                closing = True
+                continue
             raise RuntimeError("Unexpected reconnect state")
+    if child.stdout.read(1) or child.wait(timeout=4) != 0:
+        raise RuntimeError("Host EOF shutdown failed")
 
 
 def main():
