@@ -60,7 +60,8 @@ def stage_desktop(portable, home, env, twitch=True):
 
 
 def remove_webview_profile(home):
-    # WebView2 can hold cache files briefly after the desktop has exited.
+    # WebView2 can hold and delete cache files after the desktop exits.
+    # Python 3.12 also raises if a child vanishes during rmtree.
     profile = home / "webview"
     deadline = time.monotonic() + 10
     while profile.exists():
@@ -68,7 +69,7 @@ def remove_webview_profile(home):
             shutil.rmtree(profile)
             return
         except OSError as error:
-            if getattr(error, "winerror", None) not in (5, 32, 145) or time.monotonic() >= deadline:
+            if getattr(error, "winerror", None) not in (2, 3, 5, 32, 145) or time.monotonic() >= deadline:
                 raise
             time.sleep(0.1)
 
