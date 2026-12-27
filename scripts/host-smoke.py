@@ -14,6 +14,7 @@ from package import BINARY, ROOT, manifest
 
 KICK = "org.remakelive.kick"
 TWITCH = "org.remakelive.twitch"
+KICK_PLATFORM = f"provider:{KICK}"
 
 
 def fixture():
@@ -123,6 +124,42 @@ def run(cli, home, desktop):
                 "provider:org.remakelive.kick:3:123", 3, 3):
             raise RuntimeError("Expected three distinct chats and one suppressed replay")
 
+    def check_chat_preview():
+        # Exercise the same context lookup and dry run used by the rule editor.
+        context = call("automation", "context", "--event-type", "live.chat")
+        event = context.get("event")
+        if not event:
+            return False
+        if (event["type"], event["platform"], event["creator"]["roomId"]) != ("live.chat", KICK_PLATFORM, "42"):
+            raise RuntimeError("Unexpected LIVE context identity")
+        if not context.get("capturedAt") or event["sourceEventId"] not in {"m1", "m2", "m3"}:
+            raise RuntimeError("Missing capture time or unexpected chat identity")
+        # A native-only rule cannot borrow a Kick message for its preview.
+        legacy = call("automation", "context", "--event-type", "tiktok.chat")
+        if legacy.get("event") is not None or legacy.get("capturedAt") is not None:
+            raise RuntimeError("Kick chat appeared in a native-only context")
+        action = json.dumps({"id": "probe", "name": "Chat", "typeId": "core.log",
+                             "config": {"message": "{{event.platform}} {{event.data.comment}}"}})
+
+        def preview(topic):
+            result = call("automation", "test", "--kind", "action", "--record", action, "--trigger", topic)
+            if result["status"] != "ok":
+                raise RuntimeError(f"Preview failed for {topic}")
+            return result
+
+        chat = preview("live.chat")
+        if chat["eventSource"] != "live":
+            raise RuntimeError("Expected a live Kick preview")
+        if chat["summary"] != f"{KICK_PLATFORM} {event['data']['comment']}":
+            # Enrichment can deliver another fixture chat between the two RPCs.
+            latest = call("automation", "context", "--event-type", "live.chat").get("event")
+            if latest and latest["sourceEventId"] != event["sourceEventId"]:
+                return False
+            raise RuntimeError("Action preview did not replay the captured chat")
+        if preview("tiktok.chat")["eventSource"] != "sample":
+            raise RuntimeError("Native-only action replayed an external chat")
+        return True
+
     host = start()
     try:
         def wait(predicate):
@@ -158,11 +195,12 @@ def run(cli, home, desktop):
         call("provider", "disconnect", KICK, "s1")
         wait(lambda: all(s["ended"] for s in call("provider", "sessions")))
         check_points()
+        wait(check_chat_preview)
         feed = call("api", "call", "ui.feed.backfill", '{"version":1,"after":0}')
         chats = [item["event"] for item in feed["events"] if item["event"]["kind"] == "chat"]
         if feed["gap"] or feed["truncated"] or [chat["msgId"] for chat in chats] != ["m1", "m2", "m3"]:
             raise RuntimeError("Expected three distinct chat entries after reconnect")
-        if any(chat["platform"] != f"provider:{KICK}" or chat["sourceType"] != "live.chat" for chat in chats):
+        if any(chat["platform"] != KICK_PLATFORM or chat["sourceType"] != "live.chat" for chat in chats):
             raise RuntimeError("Unexpected feed origin or topic")
         emote, = chats[-1]["emotes"]
         if emote["source"] != "provider" or emote["index"] != 2:
@@ -174,6 +212,9 @@ def run(cli, home, desktop):
         host = start()
         wait_ready()
         check_points()
+        context = call("automation", "context", "--event-type", "live.chat")
+        if context.get("event") is not None or context.get("capturedAt") is not None:
+            raise RuntimeError("Restart replayed a stale chat context")
         call("provider", "remove", KICK)
         check_inventory(False)
     finally:

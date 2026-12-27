@@ -56,7 +56,9 @@ executable** with an ephemeral publisher in a temporary profile. It checks
 corruption rejection, upgrade and rollback, disabled startup, IPC reconnect,
 three distinct live.chat feed entries and credits despite a replay, UTF-16
 emote placement, idle disconnect, retained points and installation after
-a host restart, and removal. The
+a host restart, and removal. It also checks that the rule editor can replay a
+captured Kick message through `live.chat`, that `tiktok.chat` falls back to sample
+data, and that restarting clears the preview and its timestamp. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
 
