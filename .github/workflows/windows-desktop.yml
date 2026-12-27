@@ -40,6 +40,12 @@ jobs:
             throw 'Unexpected desktop archive digest'
           }
           Expand-Archive portable.zip -DestinationPath portable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.5.0
+      - name: Install the locked UI resources embedded by the CLI
+        working-directory: host
+        run: bun ci
       - name: Build the CLI for named pipe control
         working-directory: host
         run: cargo build --locked -p tiktools-cli --no-default-features --features tls-ring
