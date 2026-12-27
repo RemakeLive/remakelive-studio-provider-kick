@@ -86,6 +86,23 @@ or active desktop session is needed.
 dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py /path/to/tiktools --desktop /path/to/TikTools
 ```
 
+For the interactive Linux check, install PyGObject with the AT-SPI 2.0
+typelib, the AT-SPI registry daemon, dbus-run-session, xvfb-run, xauth and
+xdotool. Run the script with the Python interpreter that has PyGObject.
+
+```sh
+python3 -B scripts/desktop_ui.py /path/to/tiktools /path/to/TikTools
+```
+
+The script starts private Xvfb and D-Bus sessions. It runs once with no
+bundled providers and again with only Twitch bundled. Each run links the
+offline Kick fixture, enters the demo channel through Connections, checks the
+three rendered messages after reconnect, disconnects and exercises the enable
+switch. The host checks points, automation replay, restart and unlink over IPC.
+Each JSON result measures time from Connect to the first session, disconnect
+and shutdown in milliseconds. The fixture deliberately reports two lost
+events. These numbers describe a local simulation with no live channel.
+
 ### Guest directory
 
 A protocol v1 Browse request with an empty session cookie reads the public
