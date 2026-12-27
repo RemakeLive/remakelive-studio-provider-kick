@@ -7,10 +7,6 @@ mod provider;
 mod transport {
     mod real {
         include!("../src/transport.rs");
-
-        pub fn interrupt(reader: &mut Connection) {
-            drop(reader.shutdown.take());
-        }
     }
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,7 +15,7 @@ mod transport {
         let mut reader = real::connect(channel).await?;
         // connect returns only after receiving a positive subscribe reply.
         if FIRST.swap(false, Ordering::Relaxed) {
-            real::interrupt(&mut reader);
+            reader.stop_reader();
         }
         Ok(reader)
     }

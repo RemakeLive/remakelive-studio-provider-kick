@@ -18,10 +18,19 @@ mod transport {
         pub messages: mpsc::Receiver<String>,
         pub lost: AtomicU64,
         pub closed: oneshot::Receiver<()>,
-        _idle: Option<oneshot::Sender<()>>,
+        tail: Option<(mpsc::Sender<String>, String)>,
+        idle: Option<oneshot::Sender<()>>,
     }
     impl Connection {
-        pub async fn close(self) {}
+        pub fn stop_reader(&mut self) {
+            if let Some(done) = self.idle.take() {
+                if let Some((sender, last)) = self.tail.take() {
+                    self.lost.fetch_add(1, Ordering::Relaxed);
+                    sender.try_send(last).unwrap();
+                }
+                let _ = done.send(());
+            }
+        }
     }
     pub async fn connect(name: String) -> Result<Connection, String> {
         assert_eq!(name, "demo");
@@ -66,7 +75,11 @@ mod transport {
             messages,
             lost: AtomicU64::new(if reconnect { 0 } else { 2 }),
             closed,
-            _idle: idle,
+            idle,
+            tail: std::env::var_os("KICK_FIXTURE_TAIL").map(|_| {
+                second["id"] = "m4".into();
+                (tx, second.to_string())
+            }),
         })
     }
 }
@@ -81,11 +94,24 @@ fn frame(reader: &mut impl Read) -> Value {
     serde_json::from_slice(&data).unwrap()
 }
 
-fn check(mock: bool, changed: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Invalid,
+    RoomChanged,
+    Idle,
+    Backoff,
+}
+
+fn check(case: Case) {
+    let mock = case != Case::Invalid;
+    let changed = case == Case::RoomChanged;
     let mut command = if mock {
         let mut c = Command::new(std::env::current_exe().unwrap());
         c.arg("--fixture");
         c.env_remove("KICK_FIXTURE_CHANGED");
+        if case == Case::Idle {
+            c.env("KICK_FIXTURE_TAIL", "1");
+        }
         if changed {
             c.env("KICK_FIXTURE_CHANGED", "1");
         }
@@ -137,15 +163,33 @@ fn check(mock: bool, changed: bool) {
             let retry = next();
             assert_eq!(retry["state"], "reconnecting");
             assert_eq!(retry["retryAfterMs"], 1000);
-            assert_eq!(next()["state"], "connected");
-            let resumed = next();
-            assert_eq!(resumed["event"]["sourceEventId"], "m3");
-            assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
+            if case == Case::Idle {
+                assert_eq!(next()["state"], "connected");
+                let resumed = next();
+                assert_eq!(resumed["event"]["sourceEventId"], "m3");
+                assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
+            }
         }
     } else {
         assert_eq!(frame(&mut output)["kind"], "failure");
     }
     drop(input);
+    if case == Case::Idle {
+        let gap = frame(&mut output)["batch"]["messages"][0].clone();
+        assert_eq!(gap["kind"], "gap");
+        assert_eq!(gap["lost"], 1);
+        let last = frame(&mut output)["batch"]["messages"][0].clone();
+        assert_eq!(last["event"]["sourceEventId"], "m4");
+    }
+    if matches!(case, Case::Idle | Case::Backoff) {
+        let end = frame(&mut output);
+        let messages = end["batch"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["kind"], "session_end");
+        assert_eq!(messages[0]["stream"], "s1");
+        assert!(messages[0]["error"].is_null());
+    }
+    assert_eq!(output.read(&mut [0; 1]).unwrap(), 0);
     assert!(child.wait().unwrap().success());
 }
 
@@ -162,7 +206,8 @@ fn main() {
         eprintln!("Provider did not complete the handshake or exit after EOF");
         std::process::exit(1);
     });
-    check(false, false);
-    check(true, false);
-    check(true, true);
+    check(Case::Invalid);
+    check(Case::Idle);
+    check(Case::Backoff);
+    check(Case::RoomChanged);
 }

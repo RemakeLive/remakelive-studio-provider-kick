@@ -1,4 +1,4 @@
-"""Exercise a disposable, test-signed offline adapter through a real TikTools host."""
+"""Exercise a disposable, linked or test-signed offline adapter through a real TikTools host."""
 import argparse
 import json
 import os
@@ -49,7 +49,35 @@ def stage_desktop(portable, home, env):
     return [app / "tiktools-desktop"]
 
 
-def run(cli, home, desktop):
+def check_session(output, started):
+    frames = [json.loads(line) for line in output.splitlines()]
+    topic = "live.platform.session"
+    if [frame["topic"] for frame in frames] != [topic, "live.platform.gap", topic, topic, topic]:
+        raise RuntimeError("Expected one gap between the initial connection and reconnect")
+    sessions = [frame["data"]["session"] for frame in frames if frame["topic"] == topic]
+    first, retry, resumed, ended = sessions
+    connection = first["connectionId"]
+    if not connection or any(s["connectionId"] != connection or s["sessionId"] != first["sessionId"]
+                             or s["stream"] != "s1" or s["platform"] != KICK_PLATFORM for s in sessions):
+        raise RuntimeError("Provider changed identity during reconnect")
+    if (first["state"], first["channel"]["roomId"], first["reconnectAttempt"]) != ("connected", "42", 0):
+        raise RuntimeError("Expected the first Kick session")
+    if (retry["state"], retry["reconnectAttempt"], retry["retryAfterMs"]) != ("reconnecting", 1, 1000):
+        raise RuntimeError("Expected one reconnect with a one-second delay")
+    if (resumed["state"], resumed["reconnectAttempt"]) != ("connected", 1):
+        raise RuntimeError("Expected a successful reconnect")
+    if not ended["ended"] or ended["state"] != "disconnected" or ended["error"] is not None:
+        raise RuntimeError("Expected a clean idle disconnect")
+    gap = frames[1]["data"]
+    if gap["connectionId"] != connection or gap["lost"] != 2:
+        raise RuntimeError("Expected two synthetic losses on the same connection")
+    elapsed = first["startedAt"] - started
+    if not 0 <= elapsed <= 10_000:
+        raise RuntimeError("First session outside the host startup budget")
+    return {"firstSessionMs": elapsed, "lost": gap["lost"]}
+
+
+def run(cli, home, desktop, linked):
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), TIKTOOLS_HOME=str(home),
                TIKTOOLS_DATA_DIR=str(home / "data"), TIKTOOLS_CLOUD_ORIGIN="",
@@ -64,18 +92,6 @@ def run(cli, home, desktop):
     binary = package / BINARY
     adapter = fixture()
     shutil.copy2(adapter, binary)
-    key = home / "test.pem"
-    subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
-    der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
-    trust = home / "data/providers/trusted-keys"
-    trust.mkdir(parents=True)
-    (trust / "pilot.pub").write_bytes(der[-32:])
-
-    def sign(version):
-        data = package / "provider.json"
-        data.write_bytes(json.dumps(dict(json.loads(manifest(binary)), version=version)).encode())
-        subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin",
-                        "-in", data, "-out", package / "provider.sig"], check=True)
 
     def call(*args, reject=False):
         result = subprocess.run([cli, "--json", *args], env=env, capture_output=True, timeout=10)
@@ -90,17 +106,34 @@ def run(cli, home, desktop):
     def manage(*args, **kwargs):
         return call("--standalone", "provider", *args, **kwargs)
 
-    sign("0.1.0")
-    install = ("install", package, "pilot", "--first-rollback", "none")
-    with binary.open("ab") as stream:
-        stream.write(b"corruption")
-    manage(*install, reject=True)
-    shutil.copy2(adapter, binary)
-    manage(*install)
-    sign("0.1.1")
-    manage("update", package, "pilot")
-    if manage("rollback", KICK)["manifest"]["version"] != "0.1.0":
-        raise RuntimeError("Rollback failed")
+    if linked:
+        shutil.copy2(ROOT / "provider.json", package)
+        manage("link", package.resolve())
+    else:
+        key = home / "test.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", key], check=True)
+        der = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+        trust = home / "data/providers/trusted-keys"
+        trust.mkdir(parents=True)
+        (trust / "pilot.pub").write_bytes(der[-32:])
+
+        def sign(version):
+            data = package / "provider.json"
+            data.write_bytes(json.dumps(dict(json.loads(manifest(binary)), version=version)).encode())
+            subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", key, "-rawin",
+                            "-in", data, "-out", package / "provider.sig"], check=True)
+
+        sign("0.1.0")
+        install = ("install", package, "pilot", "--first-rollback", "none")
+        with binary.open("ab") as stream:
+            stream.write(b"corruption")
+        manage(*install, reject=True)
+        shutil.copy2(adapter, binary)
+        manage(*install)
+        sign("0.1.1")
+        manage("update", package, "pilot")
+        if manage("rollback", KICK)["manifest"]["version"] != "0.1.0":
+            raise RuntimeError("Rollback failed")
 
     def start():
         # A stale first-launch marker must not count as a successful restart.
@@ -112,7 +145,7 @@ def run(cli, home, desktop):
         entries = call("api", "call", "live.provider.list", "{}")
         expected = {TWITCH: "bundled"} if desktop else {}
         if installed:
-            expected[KICK] = "installed"
+            expected[KICK] = "local" if linked else "installed"
         if {entry["id"]: entry["source"] for entry in entries} != expected:
             raise RuntimeError("Unexpected provider inventory in the running host")
         if any(not entry["enabled"] for entry in entries):
@@ -176,24 +209,48 @@ def run(cli, home, desktop):
             except RuntimeError:
                 return False
 
-        def wait_ready():
+        def wait_ready(installed=True):
             wait(ready)
             if desktop:
                 log = home / "logs/tiktools.log"
                 wait(lambda: log.exists() and "WebView frontend-ready" in log.read_text())
-            check_inventory(True)
+            check_inventory(installed)
 
         wait_ready()
         connect = ("provider", "connect", KICK, "s1", "demo")
         call("provider", "disable", KICK)
         call(*connect, reject=True)
         call("provider", "enable", KICK)
-        call(*connect)
-        wait(lambda: any(s["state"] == "connected" and s["channel"]["roomId"] == "42"
-                         and s["reconnectAttempt"] == 1 for s in call("provider", "sessions")))
-        wait(lambda: any(v["totalChats"] >= 3 for v in call("points", "leaderboard")["viewers"]))
-        call("provider", "disconnect", KICK, "s1")
-        wait(lambda: all(s["ended"] for s in call("provider", "sessions")))
+        # Watch the host boundary so queue loss and the original session are
+        # observable even when reconnect starts before the first status poll.
+        errors = home / "watch.log"
+        with errors.open("wb") as log:
+            observer = subprocess.Popen([cli, "api", "events", "--topics", "live.platform.session,live.platform.gap",
+                                         "--timeout", "20", "--max-events", "5"], env=env,
+                                        stdout=subprocess.PIPE, stderr=log)
+        try:
+            wait(lambda: observer.poll() is not None or b"listening for events" in errors.read_bytes())
+            if observer.poll() is not None:
+                raise RuntimeError("Session observer exited before connect")
+            # The local host stamps startedAt from the same wall clock.
+            started = time.time_ns() // 1_000_000
+            call(*connect)
+            wait(lambda: any(s["state"] == "connected" and s["channel"]["roomId"] == "42"
+                             and s["reconnectAttempt"] == 1 for s in call("provider", "sessions")))
+            wait(lambda: any(v["totalChats"] >= 3 for v in call("points", "leaderboard")["viewers"]))
+            disconnecting = time.monotonic()
+            call("provider", "disconnect", KICK, "s1")
+            wait(lambda: all(s["ended"] for s in call("provider", "sessions")))
+            disconnect_ms = round((time.monotonic() - disconnecting) * 1000)
+            output, _ = observer.communicate(timeout=5)
+        finally:
+            if observer.poll() is None:
+                observer.kill()
+                observer.wait()
+        if observer.returncode:
+            raise RuntimeError("Session observer failed")
+        metrics = check_session(output, started)
+        metrics["disconnectMs"] = disconnect_ms
         check_points()
         wait(check_chat_preview)
         feed = call("api", "call", "ui.feed.backfill", '{"version":1,"after":0}')
@@ -206,17 +263,28 @@ def run(cli, home, desktop):
         if emote["source"] != "provider" or emote["index"] != 2:
             raise RuntimeError("Expected a provider emote after a UTF-16 surrogate pair")
 
+        stopping = time.monotonic()
         call("system", "shutdown")
         if host.wait(timeout=10) != 0:
             raise RuntimeError("Host failed to shut down")
+        metrics["shutdownMs"] = round((time.monotonic() - stopping) * 1000)
         host = start()
         wait_ready()
         check_points()
         context = call("automation", "context", "--event-type", "live.chat")
         if context.get("event") is not None or context.get("capturedAt") is not None:
             raise RuntimeError("Restart replayed a stale chat context")
-        call("provider", "remove", KICK)
-        check_inventory(False)
+        if linked:
+            call("system", "shutdown")
+            if host.wait(timeout=10) != 0:
+                raise RuntimeError("Host failed to shut down before unlink")
+            manage("unlink", KICK)
+            host = start()
+            wait_ready(installed=False)
+        else:
+            call("provider", "remove", KICK)
+            check_inventory(False)
+        return metrics
     finally:
         host.terminate()
         try:
@@ -229,8 +297,10 @@ def run(cli, home, desktop):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
+    parser.add_argument("--link", action="store_true", help="Exercise a local link without a publisher key")
     parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux TikTools portable directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        run(args.cli.resolve(strict=True), Path(folder), args.desktop)
-    print("Offline signed provider and host lifecycle passed")
+        result = run(args.cli.resolve(strict=True), Path(folder), args.desktop, args.link)
+    print(json.dumps(dict(result, source="local" if args.link else "installed",
+                          host="desktop" if args.desktop else "headless")))
