@@ -28,7 +28,7 @@ def fixture():
     return path
 
 
-def stage_desktop(portable, home, env):
+def stage_desktop(portable, home, env, twitch=True):
     """Create a disposable release layout without modifying the original package."""
     if sys.platform != "linux" or not os.environ.get("DISPLAY"):
         raise RuntimeError("Desktop smoke requires Linux with an isolated X11 display")
@@ -37,7 +37,9 @@ def stage_desktop(portable, home, env):
     for name in ("tiktools-desktop", "tiktools-toolchain"):
         shutil.copy2(portable / name, app / name)
     shutil.copytree(portable / "web", app / "web")
-    shutil.copytree(portable / "providers" / TWITCH, app / "providers" / TWITCH)
+    (app / "providers").mkdir()
+    if twitch:
+        shutil.copytree(portable / "providers" / TWITCH, app / "providers" / TWITCH)
     (app / "plugins").mkdir()
     (home / "runtime").mkdir(mode=0o700)
     for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG"):
@@ -49,7 +51,7 @@ def stage_desktop(portable, home, env):
     return [app / "tiktools-desktop"]
 
 
-def check_session(output, started):
+def check_session(output, started, stream):
     frames = [json.loads(line) for line in output.splitlines()]
     topic = "live.platform.session"
     if [frame["topic"] for frame in frames] != [topic, "live.platform.gap", topic, topic, topic]:
@@ -57,8 +59,8 @@ def check_session(output, started):
     sessions = [frame["data"]["session"] for frame in frames if frame["topic"] == topic]
     first, retry, resumed, ended = sessions
     connection = first["connectionId"]
-    if not connection or any(s["connectionId"] != connection or s["sessionId"] != first["sessionId"]
-                             or s["stream"] != "s1" or s["platform"] != KICK_PLATFORM for s in sessions):
+    if not stream or not connection or any(s["connectionId"] != connection or s["sessionId"] != first["sessionId"]
+                             or s["stream"] != stream or s["platform"] != KICK_PLATFORM for s in sessions):
         raise RuntimeError("Provider changed identity during reconnect")
     if (first["state"], first["channel"]["roomId"], first["reconnectAttempt"]) != ("connected", "42", 0):
         raise RuntimeError("Expected the first Kick session")
@@ -77,7 +79,7 @@ def check_session(output, started):
     return {"firstSessionMs": elapsed, "lost": gap["lost"]}
 
 
-def run(cli, home, desktop, linked):
+def run(cli, home, desktop, linked, ui=None, twitch=True, adapter=None):
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), TIKTOOLS_HOME=str(home),
                TIKTOOLS_DATA_DIR=str(home / "data"), TIKTOOLS_CLOUD_ORIGIN="",
@@ -86,11 +88,13 @@ def run(cli, home, desktop, linked):
                TIKTOOLS_BUILTIN_PLUGINS_DIR=str(home / "builtin"),
                TIKTOOLS_DEV_PLUGINS_DIR=str(home / "development"),
                APPDATA=str(home / "config"), LOCALAPPDATA=str(home / "local"))
-    command = stage_desktop(desktop, home, env) if desktop else [cli, "host", "--ipc"]
+    if ui:
+        env["GTK_MODULES"] = "atk-bridge"
+    command = stage_desktop(desktop, home, env, twitch) if desktop else [cli, "host", "--ipc"]
     package = home / "fixture"
     package.mkdir()
     binary = package / BINARY
-    adapter = fixture()
+    adapter = adapter or fixture()
     shutil.copy2(adapter, binary)
 
     def call(*args, reject=False):
@@ -143,7 +147,7 @@ def run(cli, home, desktop, linked):
 
     def check_inventory(installed):
         entries = call("api", "call", "live.provider.list", "{}")
-        expected = {TWITCH: "bundled"} if desktop else {}
+        expected = {TWITCH: "bundled"} if desktop and twitch else {}
         if installed:
             expected[KICK] = "local" if linked else "installed"
         if {entry["id"]: entry["source"] for entry in entries} != expected:
@@ -218,9 +222,12 @@ def run(cli, home, desktop, linked):
 
         wait_ready()
         connect = ("provider", "connect", KICK, "s1", "demo")
-        call("provider", "disable", KICK)
-        call(*connect, reject=True)
-        call("provider", "enable", KICK)
+        if ui:
+            connect_button = ui.prepare_channel(twitch)
+        else:
+            call("provider", "disable", KICK)
+            call(*connect, reject=True)
+            call("provider", "enable", KICK)
         # Watch the host boundary so queue loss and the original session are
         # observable even when reconnect starts before the first status poll.
         errors = home / "watch.log"
@@ -234,12 +241,23 @@ def run(cli, home, desktop, linked):
                 raise RuntimeError("Session observer exited before connect")
             # The local host stamps startedAt from the same wall clock.
             started = time.time_ns() // 1_000_000
-            call(*connect)
+            if ui:
+                ui.click(connect_button)
+            else:
+                call(*connect)
             wait(lambda: any(s["state"] == "connected" and s["channel"]["roomId"] == "42"
                              and s["reconnectAttempt"] == 1 for s in call("provider", "sessions")))
             wait(lambda: any(v["totalChats"] >= 3 for v in call("points", "leaderboard")["viewers"]))
+            stream = "s1"
+            if ui:
+                session, = call("provider", "sessions")
+                stream = session["stream"]
+                disconnect_button = ui.check_feed()
             disconnecting = time.monotonic()
-            call("provider", "disconnect", KICK, "s1")
+            if ui:
+                ui.click(disconnect_button)
+            else:
+                call("provider", "disconnect", KICK, stream)
             wait(lambda: all(s["ended"] for s in call("provider", "sessions")))
             disconnect_ms = round((time.monotonic() - disconnecting) * 1000)
             output, _ = observer.communicate(timeout=5)
@@ -249,7 +267,7 @@ def run(cli, home, desktop, linked):
                 observer.wait()
         if observer.returncode:
             raise RuntimeError("Session observer failed")
-        metrics = check_session(output, started)
+        metrics = check_session(output, started, stream)
         metrics["disconnectMs"] = disconnect_ms
         check_points()
         wait(check_chat_preview)
@@ -263,6 +281,10 @@ def run(cli, home, desktop, linked):
         if emote["source"] != "provider" or emote["index"] != 2:
             raise RuntimeError("Expected a provider emote after a UTF-16 surrogate pair")
 
+        if ui:
+            ui.toggle(False, call, KICK)
+            call(*connect, reject=True)
+            ui.toggle(True, call, KICK)
         stopping = time.monotonic()
         call("system", "shutdown")
         if host.wait(timeout=10) != 0:
