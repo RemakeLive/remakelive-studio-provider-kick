@@ -34,6 +34,9 @@ mod transport {
     }
     pub async fn connect(name: String) -> Result<Connection, String> {
         assert_eq!(name, "demo");
+        if std::env::var_os("KICK_FIXTURE_STARTING").is_some() {
+            return std::future::pending().await;
+        }
         static CONNECTED: AtomicBool = AtomicBool::new(false);
         let reconnect = CONNECTED.swap(true, Ordering::Relaxed);
         let (done, closed) = oneshot::channel();
@@ -46,7 +49,8 @@ mod transport {
         let mut second = first.clone();
         second["id"] = "m2".into();
         let changed = std::env::var_os("KICK_FIXTURE_CHANGED").is_some();
-        if changed && !reconnect {
+        let failed = std::env::var_os("KICK_FIXTURE_READER_FAILED").is_some();
+        if failed || (changed && !reconnect) {
             // An overflow may be the last thing observed before disconnect.
         } else if reconnect {
             tx.try_send(second.to_string()).unwrap();
@@ -64,7 +68,11 @@ mod transport {
             }
         }
         // First close races with queued events. The second stays idle until host EOF.
-        let idle = if reconnect {
+        let idle = if failed {
+            // A reader that exits before signalling completion drops the sender.
+            drop(done);
+            None
+        } else if reconnect {
             Some(done)
         } else {
             done.send(()).unwrap();
@@ -97,6 +105,8 @@ fn frame(reader: &mut impl Read) -> Value {
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
     Invalid,
+    Starting,
+    ReaderFailed,
     RoomChanged,
     Idle,
     Backoff,
@@ -108,12 +118,17 @@ fn check(case: Case) {
     let mut command = if mock {
         let mut c = Command::new(std::env::current_exe().unwrap());
         c.arg("--fixture");
-        c.env_remove("KICK_FIXTURE_CHANGED");
-        if case == Case::Idle {
-            c.env("KICK_FIXTURE_TAIL", "1");
-        }
-        if changed {
-            c.env("KICK_FIXTURE_CHANGED", "1");
+        for (scenario, variable) in [
+            (Case::Idle, "KICK_FIXTURE_TAIL"),
+            (Case::RoomChanged, "KICK_FIXTURE_CHANGED"),
+            (Case::Starting, "KICK_FIXTURE_STARTING"),
+            (Case::ReaderFailed, "KICK_FIXTURE_READER_FAILED"),
+        ] {
+            if case == scenario {
+                c.env(variable, "1");
+            } else {
+                c.env_remove(variable);
+            }
         }
         c
     } else {
@@ -134,7 +149,9 @@ fn check(case: Case) {
     let req = json!({"command":"subscribe","stream":"s1","channel":channel}).to_string();
     input.write_all(&(req.len() as u32).to_be_bytes()).unwrap();
     input.write_all(req.as_bytes()).unwrap();
-    if mock {
+    if case == Case::Invalid {
+        assert_eq!(frame(&mut output)["kind"], "failure");
+    } else if case != Case::Starting {
         let mut next = || {
             let msg = frame(&mut output)["batch"]["messages"][0].clone();
             assert_eq!(msg["stream"], "s1");
@@ -144,8 +161,18 @@ fn check(case: Case) {
         assert_eq!(start["kind"], "session_start");
         assert_eq!(start["channel"]["id"], "@Demo");
         assert_eq!(start["channel"]["roomId"], "42");
-        assert_eq!(next()["lost"], 2);
-        if changed {
+        let gap = next();
+        assert_eq!(gap["kind"], "gap");
+        assert_eq!(gap["lost"], 2);
+        if case == Case::ReaderFailed {
+            let end = next();
+            assert_eq!(end["kind"], "session_end");
+            assert_eq!(end["error"]["code"], "transport");
+            assert_eq!(
+                end["error"]["message"],
+                "Kick chat disconnected: reader exited unexpectedly"
+            );
+        } else if changed {
             assert_eq!(next()["state"], "reconnecting");
             let end = next();
             assert_eq!(end["kind"], "session_end");
@@ -170,8 +197,6 @@ fn check(case: Case) {
                 assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
             }
         }
-    } else {
-        assert_eq!(frame(&mut output)["kind"], "failure");
     }
     drop(input);
     if case == Case::Idle {
@@ -207,6 +232,8 @@ fn main() {
         std::process::exit(1);
     });
     check(Case::Invalid);
+    check(Case::Starting);
+    check(Case::ReaderFailed);
     check(Case::Idle);
     check(Case::Backoff);
     check(Case::RoomChanged);
