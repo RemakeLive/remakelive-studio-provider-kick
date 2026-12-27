@@ -62,9 +62,11 @@ data, and that restarting clears the preview and its timestamp. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
 
-On host EOF the adapter stops the chat reader, drains queued events and
-reports any remaining losses before acknowledging the end of the session.
-This uses the SDK's opt-in cooperative subscription handler.
+On host EOF the adapter cancels a pending connection. For a started session
+it stops the chat reader, drains queued events and reports any remaining
+losses before sending one `SessionEnd`. If the reader exits unexpectedly,
+the final loss report still precedes a `SessionEnd` with a transport error.
+The offline subprocess checks both paths with the SDK's cooperative handler.
 
 Add `--link` to run the same chat and restart checks using a local development
 link. This mode uses the repository manifest next to the synthetic executable,

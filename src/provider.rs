@@ -85,7 +85,7 @@ async fn subscribe(
     // cancel a partial frame write when the host closes its request pipe.
     let eof = Session::closed();
     tokio::pin!(eof);
-    for attempt in 0..=3 {
+    'attempts: for attempt in 0..=3 {
         if attempt > 0 {
             let delay = 1000u64 << (attempt - 1);
             push(
@@ -168,11 +168,8 @@ async fn subscribe(
                     connection.stop_reader();
                     continue;
                 }
-                Some(data) = connection.messages.recv() => Some(data),
-                result = &mut connection.closed => {
-                    result.map_err(|_| ProviderError::Task("Kick reader exited unexpectedly".into()))?;
-                    None
-                },
+                Some(data) = connection.messages.recv() => Ok(Some(data)),
+                result = &mut connection.closed => result.map(|()| None),
             };
             let lost = connection.lost.swap(0, Ordering::Relaxed);
             if lost > 0 {
@@ -187,7 +184,16 @@ async fn subscribe(
             }
             // The reader can drop its last publication while the queue is
             // full, after the consumer's previous counter swap.
-            let Some(data) = data else { break };
+            let data = match data {
+                Ok(Some(data)) => data,
+                Ok(None) => break,
+                // After SessionStart even an unexpected reader failure must
+                // close the stream, after the last loss report has been sent.
+                Err(_) => {
+                    last_error = Some("reader exited unexpectedly".into());
+                    break 'attempts;
+                }
+            };
             let Some(event) = chat::decode(&data, connection.room) else {
                 continue;
             };
