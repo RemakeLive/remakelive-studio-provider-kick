@@ -59,6 +59,20 @@ def stage_desktop(portable, home, env, twitch=True):
     return [app / "tiktools-desktop"]
 
 
+def remove_webview_profile(home):
+    # WebView2 can hold cache files briefly after the desktop has exited.
+    profile = home / "webview"
+    deadline = time.monotonic() + 10
+    while profile.exists():
+        try:
+            shutil.rmtree(profile)
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 145) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 def check_session(output, started, stream):
     frames = [json.loads(line) for line in output.splitlines()]
     topic = "live.platform.session"
@@ -331,6 +345,11 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux or Windows TikTools portable directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        result = run(args.cli.resolve(strict=True), Path(folder), args.desktop, args.link)
+        home = Path(folder)
+        try:
+            result = run(args.cli.resolve(strict=True), home, args.desktop, args.link)
+        finally:
+            if sys.platform == "win32" and args.desktop:
+                remove_webview_profile(home)
     print(json.dumps(dict(result, source="local" if args.link else "installed",
                           host="desktop" if args.desktop else "headless")))
