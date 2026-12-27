@@ -1,0 +1,49 @@
+name: Windows desktop lifecycle
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-desktop.yml
+      - scripts/host-smoke.py
+      - scripts/package.py
+      - tests/protocol.rs
+      - provider.json
+
+permissions:
+  contents: read
+
+jobs:
+  packaged:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Get the provider-enabled CLI source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          repository: RemakeLive/TikTools-app
+          ref: aefb9d8de907037d5f9ad7af632cc27b4e929b4e
+          path: host
+      - name: Verify and unpack the released desktop
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/RemakeLive/TikTools-app/releases/download/v4.8.0-alpha.5'
+          Invoke-WebRequest "$base/TikTools-4.8.0-alpha.5-windows-x86_64.zip" -OutFile portable.zip
+          if ((Get-FileHash portable.zip).Hash -ne 'dca4fd1c0f5e79271dbbc7399630fdeaab63e8a3c776aa12b0dd85f4c2abd147') {
+            throw 'Unexpected desktop archive digest'
+          }
+          Expand-Archive portable.zip -DestinationPath portable
+      - name: Build the CLI for named pipe control
+        working-directory: host
+        run: cargo build --locked -p tiktools-cli --no-default-features --features tls-ring
+      - name: Verify installation, rollback, chat, restart and removal
+        run: python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/TikTools
+      - name: Verify local linking, chat, restart and unlink
+        run: python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/TikTools --link
