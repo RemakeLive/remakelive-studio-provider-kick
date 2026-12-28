@@ -31,13 +31,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          repository: RemakeLive/TikTools-app
+          repository: RemakeLive/remakelive-studio
           ref: aefb9d8de907037d5f9ad7af632cc27b4e929b4e
           path: host
       - name: Verify and unpack the released desktop
         shell: pwsh
         run: |
-          $base = 'https://github.com/RemakeLive/TikTools-app/releases/download/v4.8.0-alpha.5'
+          $base = 'https://github.com/RemakeLive/remakelive-studio/releases/download/v4.8.0-alpha.5'
           Invoke-WebRequest "$base/TikTools-4.8.0-alpha.5-windows-x86_64.zip" -OutFile portable.zip
           if ((Get-FileHash portable.zip).Hash -ne 'dca4fd1c0f5e79271dbbc7399630fdeaab63e8a3c776aa12b0dd85f4c2abd147') {
             throw 'Unexpected desktop archive digest'
