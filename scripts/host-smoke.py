@@ -1,4 +1,4 @@
-"""Exercise a disposable, linked or test-signed offline adapter through a real TikTools host."""
+"""Exercise a disposable, linked or test-signed offline adapter through a real RemakeLive Studio host."""
 import argparse
 import json
 import os
@@ -343,7 +343,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--link", action="store_true", help="Exercise a local link without a publisher key")
-    parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux or Windows TikTools portable directory")
+    parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux or Windows RemakeLive Studio portable directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         home = Path(folder)

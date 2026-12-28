@@ -46,7 +46,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
-    uses: RemakeLive/tiktools-provider-sdk/.github/workflows/provider.yml@7ee9e4f0ad1405eb08c0e6ca71c268a6c4283e40
+    uses: RemakeLive/remakelive-studio-provider-sdk/.github/workflows/provider.yml@7ee9e4f0ad1405eb08c0e6ca71c268a6c4283e40
     needs: [offline, candidate]
     secrets:
       signing_key: ${{ secrets.PROVIDER_ED25519_PKCS8 }}
