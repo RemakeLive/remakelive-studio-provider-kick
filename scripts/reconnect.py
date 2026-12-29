@@ -73,6 +73,8 @@ def check(child, channel):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--kick-approved", action="store_true", required=True,
+                        help="Confirm prior written approval for undocumented guest interfaces")
     parser.add_argument("--consenting-channel", required=True)
     channel = parser.parse_args().consenting_channel
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", channel):
@@ -84,7 +86,7 @@ def main():
     exe, = (row["executable"] for row in map(json.loads, build.splitlines())
             if row.get("reason") == "compiler-artifact" and row.get("executable")
             and row["target"]["name"] == "reconnect" and "example" in row["target"]["kind"])
-    with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([exe, "--kick-approved"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         deadline = threading.Timer(30, child.kill)
         deadline.start()

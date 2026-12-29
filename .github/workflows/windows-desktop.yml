@@ -1,4 +1,4 @@
-name: Windows desktop lifecycle
+name: Packaged desktop lifecycle
 
 on:
   workflow_dispatch:
@@ -18,11 +18,17 @@ permissions:
 
 jobs:
   packaged:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_INCREMENTAL: '0'
+      RUSTUP_TOOLCHAIN: 1.100.1
+      RELEASE_BASE: https://github.com/RemakeLive/remakelive-studio/releases/download/v4.8.0-rc.3/RemakeLive-Studio-4.8.0-rc.3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,27 +38,57 @@ jobs:
         with:
           persist-credentials: false
           repository: RemakeLive/remakelive-studio
-          ref: aefb9d8de907037d5f9ad7af632cc27b4e929b4e
+          ref: 135d659479d8ba06f22f4e3fe7e8d3356c55782b
           path: host
-      - name: Verify and unpack the released desktop
+      - name: Verify and unpack the released Windows desktop
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $base = 'https://github.com/RemakeLive/remakelive-studio/releases/download/v4.8.0-alpha.5'
-          Invoke-WebRequest "$base/TikTools-4.8.0-alpha.5-windows-x86_64.zip" -OutFile portable.zip
-          if ((Get-FileHash portable.zip).Hash -ne 'dca4fd1c0f5e79271dbbc7399630fdeaab63e8a3c776aa12b0dd85f4c2abd147') {
+          Invoke-WebRequest "${env:RELEASE_BASE}-windows-x86_64.zip" -OutFile portable.zip
+          if ((Get-FileHash portable.zip).Hash -ne 'afc92c64da1e882ba75630dd9ad275b71215c50ff7d888a2edfd7b9b80115fa0') {
             throw 'Unexpected desktop archive digest'
           }
           Expand-Archive portable.zip -DestinationPath portable
+      - name: Verify and unpack the released Linux desktop
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL --retry 3 "${RELEASE_BASE}-linux-x86_64.tar.gz" -o portable.tar.gz
+          echo '132e43edf02e7cdb66d42746ae85faf27e796880fd495fec0cfa17e7565da264  portable.tar.gz' | sha256sum --check
+          mkdir portable
+          tar -xzf portable.tar.gz -C portable
+      - name: Install desktop libraries and isolated display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            dbus-x11 libsecret-1-0 libwebkit2gtk-4.1-0 xauth xvfb
+      - name: Install the Studio Rust toolchain
+        run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal
+      - name: Set up MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: TheMrMilchmann/setup-msvc-dev@b01428496a7be6ea8716337c299ffccc9fadc0c8 # v4.1.1
+        with:
+          arch: x64
+      - name: Install the verified Studio Windows linker
+        if: runner.os == 'Windows'
+        run: ./host/scripts/ci/install-windows-mold.ps1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.5.0
       - name: Install the locked UI resources embedded by the CLI
         working-directory: host
         run: bun ci
-      - name: Build the CLI for named pipe control
+      - name: Build the CLI for desktop IPC
         working-directory: host
         run: cargo build --locked -p tiktools-cli --no-default-features --features tls-ring
-      - name: Verify installation, rollback, chat, restart and removal
-        run: python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/TikTools
-      - name: Verify local linking, chat, restart and unlink
-        run: python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/TikTools --link
+      - name: Verify signed installation, rollback, removal and local linking on Windows
+        if: runner.os == 'Windows'
+        run: |
+          python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/RemakeLive-Studio
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B scripts/host-smoke.py host/target/debug/tiktools.exe --desktop portable/RemakeLive-Studio --link
+      - name: Verify signed installation, rollback, removal and local linking on Linux
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py host/target/debug/tiktools --desktop portable/RemakeLive-Studio
+          dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py host/target/debug/tiktools --desktop portable/RemakeLive-Studio --link

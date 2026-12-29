@@ -1,6 +1,6 @@
 [package]
 name = "tiktools-provider-kick"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 publish = false
 license = "MIT"
@@ -8,14 +8,20 @@ license = "MIT"
 [dependencies]
 tiktools-provider-sdk = { git = "https://github.com/RemakeLive/remakelive-studio-provider-sdk", rev = "ab00a48c420ff8dd180ccb7439a48d9add266afa" }
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
-tokio-tungstenite = { version = "0.20", features = ["native-tls"] }
-futures-util = "0.3"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
+
+base64 = "=0.21.7"
+hyper = { version = "=0.14.32", features = ["http1", "server"] }
+ring = "=0.17.14"
+spki = { version = "=0.7.3", features = ["pem"] }
+
+[dev-dependencies]
+tokio-tungstenite = { version = "0.20", features = ["native-tls"] }
+futures-util = "0.3"
+tracing = "0.1"
 
 [[test]]
 name = "protocol"
