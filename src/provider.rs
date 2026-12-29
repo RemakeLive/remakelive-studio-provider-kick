@@ -37,7 +37,12 @@ pub fn run() -> std::io::Result<()> {
         .enable_all()
         .build()?;
     let result = runtime.block_on(serve(ID, async |session, request| {
-        session.subscribe_cooperative(request, subscribe).await
+        let extended = matches!(request, tiktools_provider_sdk::Request::SubscribeV2 { .. });
+        session
+            .subscribe_cooperative(request, async |session, stream, channel| {
+                subscribe(session, stream, channel, extended).await
+            })
+            .await
     }));
     // Tokio stdin and libcurl can outlive the one request served by this process.
     runtime.shutdown_background();
@@ -75,6 +80,7 @@ async fn subscribe(
     session: &mut Session,
     stream: String,
     requested: String,
+    extended: bool,
 ) -> Result<(), ProviderError> {
     let channel =
         login(&requested).ok_or_else(|| ProviderError::Task("Invalid Kick channel".into()))?;
@@ -150,7 +156,7 @@ async fn subscribe(
                     follows: alerts,
                     gifts: alerts,
                     subscriptions: alerts,
-                    room_notices: alerts,
+                    room_notices: alerts && extended,
                     ..Default::default()
                 },
             }
@@ -210,6 +216,9 @@ async fn subscribe(
             };
             // Reconnection cannot upgrade the capabilities negotiated on SessionStart.
             if !alerts && !matches!(event.payload, LivePayload::Chat { .. }) {
+                continue;
+            }
+            if !extended && matches!(event.payload, LivePayload::RoomNotice { .. }) {
                 continue;
             }
             if let Some(id) = &event.source_event_id {
