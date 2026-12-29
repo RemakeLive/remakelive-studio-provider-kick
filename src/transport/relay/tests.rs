@@ -171,7 +171,7 @@ async fn stopping_an_idle_stream_cancels_without_waiting_for_a_ping() {
 async fn relay_emits_live_follow_and_single_gift_with_exact_kick_amount() {
     let user = json!({"uniqueId":"kick:123","nickname":"Demo"});
     let follow = json!({"type":"social","action":1,"user":user,"msgId":"f1","isHistory":false});
-    let gift = json!({"type":"gift","giftName":"Sample","giftAmount":"500","repeatCount":1,
+    let gift = json!({"type":"gift","giftName":"Sample","giftAmount":"500","repeatCount":1,"comment":"Hello!",
         "streakable":false,"repeatEnd":true,"user":user,"msgId":"g1","isHistory":false});
     let body = format!(
         "{CONNECTED}{}\n{}\n",
@@ -185,6 +185,7 @@ async fn relay_emits_live_follow_and_single_gift_with_exact_kick_amount() {
     assert_eq!(follow.source_event_id.as_deref(), Some("f1"));
     assert_eq!(follow.payload, LivePayload::Follow);
     let sent = connection.messages.recv().await.unwrap();
+    assert_eq!(sent.extensions["giftMessage"], "Hello!");
     assert_eq!(sent.source_event_id.as_deref(), Some("g1"));
     assert_eq!(
         sent.payload,
@@ -208,4 +209,42 @@ async fn relay_emits_live_follow_and_single_gift_with_exact_kick_amount() {
         bad[name] = value;
         assert!(observation(42, &bad).is_none());
     }
+}
+
+#[test]
+fn only_accepted_rewards_reach_rules_and_subscriptions_preserve_units() {
+    let mut event = json!({"user":{"uniqueId":"kick:123","nickname":"Demo"},"msgId":"r1",
+        "isHistory":false,"type":"redemption","cost":250,"rewardTitle":"Wave","comment":"Hello!"});
+    for status in ["pending", "rejected", "invalid"] {
+        event["status"] = json!(status);
+        assert!(observation(42, &event).is_none());
+    }
+    event["status"] = json!("accepted");
+    let reward = observation(42, &event).unwrap();
+    assert!(matches!(reward.payload, LivePayload::RoomNotice{data} if data.content=="Wave"));
+    assert_eq!(reward.extensions["channelPointCost"], 250);
+    assert_eq!(reward.extensions["rewardInput"], "Hello!");
+    event["type"] = json!("subscription");
+    event["subscriptionKind"] = json!("renewal");
+    event["months"] = json!(3);
+    assert!(matches!(
+        observation(42, &event).unwrap().payload,
+        LivePayload::Subscription {
+            months: Some(3),
+            gifted: false,
+            ..
+        }
+    ));
+    event["subscriptionKind"] = json!("gifts");
+    event["memberCount"] = json!(4);
+    let sub = observation(42, &event).unwrap();
+    assert!(matches!(
+        sub.payload,
+        LivePayload::Subscription {
+            months: None,
+            gifted: true,
+            ..
+        }
+    ));
+    assert_eq!(sub.extensions["giftedSubscriptions"], 4);
 }

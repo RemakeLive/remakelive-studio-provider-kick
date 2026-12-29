@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "tiktools-provider-kick"
-CAPABILITIES = ["live.ingest", "live.chat", "live.follows", "live.gifts"]
+CAPABILITIES = ["live.ingest", "live.chat", "live.follows", "live.gifts", "live.subscriptions", "live.roomNotices"]
 SYSTEM = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}[platform.system()]
 ARCH = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64",
         "aarch64": "aarch64"}[platform.machine().lower()]
