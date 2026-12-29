@@ -139,8 +139,8 @@ async fn relay_and_local_share_stable_ids_and_explicit_close_is_terminal() {
     let mut connection = select(Some(config), "demo", no_fallback()).await.unwrap();
     send.await.unwrap();
     assert_eq!(connection.room, 42);
-    let data = connection.messages.recv().await.unwrap();
-    let event = crate::chat::decode(&data, connection.room).unwrap();
+    assert!(connection.alerts);
+    let event = connection.messages.recv().await.unwrap();
     assert_eq!(event.source_event_id.as_deref(), Some("m1"));
     assert_eq!(event.user.unwrap().id, "123");
     assert!(connection.closed.await.unwrap().is_some());
@@ -165,4 +165,47 @@ async fn stopping_an_idle_stream_cancels_without_waiting_for_a_ping() {
         .unwrap()
         .unwrap()
         .is_none());
+}
+
+#[tokio::test]
+async fn relay_emits_live_follow_and_single_gift_with_exact_kick_amount() {
+    let user = json!({"uniqueId":"kick:123","nickname":"Demo"});
+    let follow = json!({"type":"social","action":1,"user":user,"msgId":"f1","isHistory":false});
+    let gift = json!({"type":"gift","giftName":"Sample","giftAmount":"500","repeatCount":1,
+        "streakable":false,"repeatEnd":true,"user":user,"msgId":"g1","isHistory":false});
+    let body = format!(
+        "{CONNECTED}{}\n{}\n",
+        json!({"type":"event","event":follow}),
+        json!({"type":"event","event":gift})
+    );
+    let config = fixture(200, Body::from(body)).await;
+    let mut connection = select(Some(config), "demo", no_fallback()).await.unwrap();
+    assert!(connection.alerts);
+    let follow = connection.messages.recv().await.unwrap();
+    assert_eq!(follow.source_event_id.as_deref(), Some("f1"));
+    assert_eq!(follow.payload, LivePayload::Follow);
+    let sent = connection.messages.recv().await.unwrap();
+    assert_eq!(sent.source_event_id.as_deref(), Some("g1"));
+    assert_eq!(
+        sent.payload,
+        LivePayload::Gift {
+            id: "Sample".into(),
+            name: "Sample".into(),
+            count: 1,
+            unit: "KICKs".into(),
+            amount: "500".into(),
+        }
+    );
+    for (name, value) in [
+        ("giftAmount", json!("0")),
+        ("giftAmount", json!("1.5")),
+        ("giftAmount", Value::Null),
+        ("isHistory", json!(true)),
+        ("repeatCount", json!(2)),
+        ("repeatEnd", json!(false)),
+    ] {
+        let mut bad = gift.clone();
+        bad[name] = value;
+        assert!(observation(42, &bad).is_none());
+    }
 }

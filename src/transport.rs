@@ -19,7 +19,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tiktools_provider_sdk::api::ProviderError;
+use tiktools_provider_sdk::api::{live::LiveEventInput, ProviderError};
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot},
@@ -106,7 +106,8 @@ async fn public_key() -> Option<Vec<u8>> {
 
 pub struct Connection {
     pub room: u64,
-    pub messages: mpsc::Receiver<String>,
+    pub alerts: bool,
+    pub messages: mpsc::Receiver<LiveEventInput>,
     pub lost: Arc<AtomicU64>,
     pub closed: oneshot::Receiver<Option<&'static str>>,
     stop: Option<oneshot::Sender<()>>,
@@ -189,7 +190,7 @@ struct Receiver {
     lease: Lease,
     path: PathBuf,
     key: tokio::sync::Mutex<SigningKey>,
-    messages: mpsc::Sender<String>,
+    messages: mpsc::Sender<LiveEventInput>,
     lost: Arc<AtomicU64>,
     recent: Mutex<VecDeque<String>>,
 }
@@ -279,7 +280,7 @@ impl Receiver {
         Ok(())
     }
 
-    fn map(&self, raw: &[u8]) -> Option<String> {
+    fn map(&self, raw: &[u8]) -> Option<LiveEventInput> {
         let event: Value = serde_json::from_slice(raw).ok()?;
         let sender = &event["sender"];
         let owner = &event["broadcaster"];
@@ -294,8 +295,7 @@ impl Receiver {
             "content":event["content"], "created_at":event["created_at"],
             "sender":{"id":sender["user_id"], "username":sender["username"], "slug":sender["channel_slug"]}
         }).to_string();
-        crate::chat::decode(&data, self.lease.broadcaster)?;
-        Some(data)
+        crate::chat::decode(&data, self.lease.broadcaster)
     }
 }
 
@@ -361,6 +361,7 @@ fn listen<F: std::future::Future<Output = Option<Vec<u8>>> + Send + 'static>(
         let _ = done.send(None);
     });
     Ok(Connection {
+        alerts: false,
         room,
         messages,
         lost,

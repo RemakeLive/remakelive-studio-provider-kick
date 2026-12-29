@@ -15,6 +15,7 @@ use std::{
     },
     time::Duration,
 };
+use tiktools_provider_sdk::api::live::{LiveEventInput, LivePayload, ViewerInput};
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
@@ -158,6 +159,7 @@ async fn open(endpoint: Url, channel: &str) -> Result<Connection, ProviderError>
         let _ = done.send(reason);
     });
     Ok(Connection {
+        alerts: true,
         room,
         messages,
         lost,
@@ -199,7 +201,7 @@ impl Frames {
     async fn listen(
         &mut self,
         room: u64,
-        tx: mpsc::Sender<String>,
+        tx: mpsc::Sender<LiveEventInput>,
         lost: Arc<AtomicU64>,
     ) -> Option<&'static str> {
         loop {
@@ -212,7 +214,7 @@ impl Frames {
                 Some("ping") => continue,
                 Some("closed") => return Some("Kick relay ended this session"),
                 Some("event") => {
-                    if let Some(data) = chat(room, &frame["event"]) {
+                    if let Some(data) = observation(room, &frame["event"]) {
                         match tx.try_send(data) {
                             Ok(()) => (),
                             Err(mpsc::error::TrySendError::Full(_)) => {
@@ -234,18 +236,64 @@ fn kick_id(value: &Value) -> Option<u64> {
     (id > 0 && id.to_string() == digits).then_some(id)
 }
 
-fn chat(room: u64, event: &Value) -> Option<String> {
-    if event["type"] != "chat" || event["isHistory"] != false {
+fn observation(room: u64, event: &Value) -> Option<LiveEventInput> {
+    if event["isHistory"] != false {
         return None;
     }
     let sender = &event["user"];
-    Some(
-        json!({
-            "id":event["msgId"], "chatroom_id":room, "content":event["comment"],
-            "sender":{"id":kick_id(&sender["uniqueId"])?, "username":sender["nickname"]}
-        })
-        .to_string(),
-    )
+    let uid = kick_id(&sender["uniqueId"])?;
+    let nickname = sender["nickname"]
+        .as_str()
+        .filter(|v| crate::chat::valid(v, 128))?;
+    let id = event["msgId"]
+        .as_str()
+        .filter(|v| super::identifier(v) && *v != "0")?;
+    let payload = match event["type"].as_str()? {
+        "chat" => {
+            let data = json!({
+                "id":id, "chatroom_id":room, "content":event["comment"],
+                "sender":{"id":uid, "username":nickname}
+            });
+            return crate::chat::decode(&data.to_string(), room);
+        }
+        "social" if event["action"] == 1 => LivePayload::Follow,
+        "gift"
+            if event["repeatCount"] == 1
+                && event["streakable"] == false
+                && event["repeatEnd"] == true =>
+        {
+            let name = event["giftName"]
+                .as_str()
+                .filter(|v| crate::chat::valid(v, 128))?;
+            let amount = event["giftAmount"].as_str()?;
+            let value = amount.parse::<u64>().ok()?;
+            if value == 0 || value.to_string() != amount {
+                return None;
+            }
+            // Kick v1 has no catalog ID. Preserve the exact gift name as its key.
+            LivePayload::Gift {
+                id: name.into(),
+                name: name.into(),
+                count: 1,
+                unit: "KICKs".into(),
+                amount: amount.into(),
+            }
+        }
+        _ => return None,
+    };
+    Some(LiveEventInput {
+        source_event_id: Some(id.into()),
+        occurred_at: None,
+        is_history: false,
+        user: Some(ViewerInput {
+            id: uid.to_string(),
+            handle: String::new(),
+            display_name: nickname.into(),
+            avatar_url: None,
+        }),
+        payload,
+        extensions: Default::default(),
+    })
 }
 
 #[cfg(test)]

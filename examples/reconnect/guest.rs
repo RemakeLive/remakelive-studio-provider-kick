@@ -26,6 +26,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub struct Connection {
     pub room: u64,
+    pub alerts: bool,
     pub messages: mpsc::Receiver<String>,
     pub lost: Arc<AtomicU64>,
     pub closed: oneshot::Receiver<Option<&'static str>>,
@@ -340,6 +341,7 @@ where
         let _ = done.send(None);
     });
     Connection {
+        alerts: false,
         room,
         messages,
         lost,

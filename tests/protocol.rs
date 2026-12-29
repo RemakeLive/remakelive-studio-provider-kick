@@ -15,6 +15,7 @@ mod transport {
     use tokio::sync::oneshot;
     pub struct Connection {
         pub room: u64,
+        pub alerts: bool,
         pub messages: mpsc::Receiver<String>,
         pub lost: AtomicU64,
         pub closed: oneshot::Receiver<Option<&'static str>>,
@@ -81,6 +82,7 @@ mod transport {
             None
         };
         Ok(Connection {
+            alerts: false,
             room: if changed && reconnect { 43 } else { 42 },
             messages,
             lost: AtomicU64::new(if reconnect { 0 } else { 2 }),
@@ -164,6 +166,8 @@ fn check(case: Case) {
         assert_eq!(start["channel"]["id"], "@Demo");
         assert_eq!(start["channel"]["roomId"], "42");
         assert_eq!(start["capabilities"]["chat"], true);
+        assert_eq!(start["capabilities"]["follows"], false);
+        assert_eq!(start["capabilities"]["gifts"], false);
         assert_ne!(start["capabilities"]["discovery"], true);
         let gap = next();
         assert_eq!(gap["kind"], "gap");

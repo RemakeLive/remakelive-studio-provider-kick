@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "tiktools-provider-kick"
+CAPABILITIES = ["live.ingest", "live.chat", "live.follows", "live.gifts"]
 SYSTEM = {"Windows": "windows", "Linux": "linux", "Darwin": "macos"}[platform.system()]
 ARCH = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64",
         "aarch64": "aarch64"}[platform.machine().lower()]
@@ -23,7 +24,7 @@ def binary_digest(binary):
 
 def manifest(binary):
     spec = json.loads((ROOT / "provider.json").read_bytes())
-    if (spec["executable"] != NAME or spec["capabilities"] != ["live.ingest", "live.chat"]
+    if (spec["executable"] != NAME or spec["capabilities"] != CAPABILITIES
             or spec["authentication"] != ["guest"]):
         raise ValueError("Unexpected executable name")
     spec.update(target=f"{SYSTEM}-{ARCH}", sha256=binary_digest(binary))
@@ -57,7 +58,7 @@ def verify(directory, public_key):
     spec = json.loads(data.read_bytes())
     if (spec.get("target") != f"{SYSTEM}-{ARCH}" or spec.get("executable") != NAME
             or spec.get("id") != "org.remakelive.kick" or spec.get("protocol") != 1
-            or spec.get("capabilities") != ["live.ingest", "live.chat"]
+            or spec.get("capabilities") != CAPABILITIES
             or spec.get("authentication") != ["guest"]
             or spec.get("schemaVersion") != 1 or spec.get("sha256") != binary_digest(directory / BINARY)
             or signature.stat().st_size != 64):

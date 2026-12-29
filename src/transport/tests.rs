@@ -112,7 +112,8 @@ async fn only_authorized_signed_chat_reaches_the_queue_and_revocation_stops_idle
 
     assert_eq!(status(send()).await, 204);
     assert_eq!(status(send()).await, 204);
-    let event = crate::chat::decode(&conn.messages.try_recv().unwrap(), 42).unwrap();
+    assert!(!conn.alerts);
+    let event = conn.messages.try_recv().unwrap();
     assert_eq!(event.source_event_id.as_deref(), Some("m1"));
     assert_eq!(event.occurred_at, Some(1767225600000));
     assert!(conn.messages.try_recv().is_err());
