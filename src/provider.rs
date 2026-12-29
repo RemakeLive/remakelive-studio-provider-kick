@@ -3,8 +3,8 @@ use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
 use tiktools_provider_sdk::{
     api::{
         live::{
-            Capabilities, ChannelInput, PlatformError, PlatformIngestMessage as Message,
-            SessionState,
+            Capabilities, ChannelInput, LiveEventInput, LivePayload, PlatformError,
+            PlatformIngestMessage as Message, SessionState,
         },
         ProviderError,
     },
@@ -13,6 +13,24 @@ use tiktools_provider_sdk::{
 use tokio::time::sleep;
 
 const ID: &str = "org.remakelive.kick";
+
+// Signed webhook and relay readers validate typed observations before queuing.
+// The standalone guest experiment and protocol fixtures provide raw chat frames.
+trait Observation {
+    fn into_event(self, room: u64) -> Option<LiveEventInput>;
+}
+
+impl Observation for String {
+    fn into_event(self, room: u64) -> Option<LiveEventInput> {
+        chat::decode(&self, room)
+    }
+}
+
+impl Observation for LiveEventInput {
+    fn into_event(self, _: u64) -> Option<LiveEventInput> {
+        Some(self)
+    }
+}
 
 pub fn run() -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -61,6 +79,7 @@ async fn subscribe(
     let channel =
         login(&requested).ok_or_else(|| ProviderError::Task("Invalid Kick channel".into()))?;
     let mut room = None;
+    let mut alerts = false;
     let mut last_error: Option<String> = None;
     let mut seen = VecDeque::new();
     // Keep the same pending stdin read for the whole subscription. Never
@@ -101,10 +120,13 @@ async fn subscribe(
             Ok(connection) => connection,
             Err(error) => {
                 if room.is_none() {
-                    return Err(ProviderError::Transport(error));
+                    return Err(error);
                 }
-                last_error = Some(error);
-                continue;
+                last_error = Some(error.to_string());
+                if matches!(error, ProviderError::RetryableTransport(_)) {
+                    continue;
+                }
+                break;
             }
         };
         if room.is_some_and(|old| old != connection.room) {
@@ -115,6 +137,7 @@ async fn subscribe(
         last_error = None;
         let start = if room.is_none() {
             room = Some(connection.room);
+            alerts = connection.alerts;
             Message::SessionStart {
                 stream: stream.clone(),
                 channel: ChannelInput {
@@ -124,6 +147,8 @@ async fn subscribe(
                 },
                 capabilities: Capabilities {
                     chat: true,
+                    follows: alerts,
+                    gifts: alerts,
                     ..Default::default()
                 },
             }
@@ -149,7 +174,11 @@ async fn subscribe(
                     continue;
                 }
                 Some(data) = connection.messages.recv() => Ok(Some(data)),
-                result = &mut connection.closed => result.map(|()| None),
+                result = &mut connection.closed => match result {
+                    Ok(None) => Ok(None),
+                    Ok(Some(reason)) => Err(reason),
+                    Err(_) => Err("reader exited unexpectedly"),
+                },
             };
             let lost = connection.lost.swap(0, Ordering::Relaxed);
             if lost > 0 {
@@ -169,22 +198,27 @@ async fn subscribe(
                 Ok(None) => break,
                 // After SessionStart even an unexpected reader failure must
                 // close the stream, after the last loss report has been sent.
-                Err(_) => {
-                    last_error = Some("reader exited unexpectedly".into());
+                Err(reason) => {
+                    last_error = Some(reason.into());
                     break 'attempts;
                 }
             };
-            let Some(event) = chat::decode(&data, connection.room) else {
+            let Some(event) = data.into_event(connection.room) else {
                 continue;
             };
+            // Reconnection cannot upgrade the capabilities negotiated on SessionStart.
+            if !alerts && !matches!(event.payload, LivePayload::Chat { .. }) {
+                continue;
+            }
             if let Some(id) = &event.source_event_id {
-                if seen.contains(id) {
+                let key = (event.payload.event_type(), id.clone());
+                if seen.contains(&key) {
                     continue;
                 }
                 if seen.len() == 512 {
                     seen.pop_front();
                 }
-                seen.push_back(id.clone());
+                seen.push_back(key);
             }
             push(
                 session,

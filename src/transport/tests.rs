@@ -112,7 +112,8 @@ async fn only_authorized_signed_chat_reaches_the_queue_and_revocation_stops_idle
 
     assert_eq!(status(send()).await, 204);
     assert_eq!(status(send()).await, 204);
-    let event = crate::chat::decode(&conn.messages.try_recv().unwrap(), 42).unwrap();
+    assert!(!conn.alerts);
+    let event = conn.messages.try_recv().unwrap();
     assert_eq!(event.source_event_id.as_deref(), Some("m1"));
     assert_eq!(event.occurred_at, Some(1767225600000));
     assert!(conn.messages.try_recv().is_err());
@@ -152,4 +153,30 @@ async fn rotated_key_verifies_the_same_delivery_and_bounds_refreshes() {
             .await,
         Err(StatusCode::UNAUTHORIZED)
     );
+}
+
+#[tokio::test]
+async fn retries_local_key_outage_only_while_the_subscription_is_active() {
+    let path =
+        std::env::temp_dir().join(format!("kick-outage-{}-{}.json", std::process::id(), now()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    write!(
+        file,
+        "{}",
+        json!({"channel":"demo","broadcaster":42,"subscription":"chat-1","expires":now()+75})
+    )
+    .unwrap();
+    drop(file);
+    assert!(matches!(
+        local("demo", path.clone(), async { None }).await,
+        Err(ProviderError::RetryableTransport(_))
+    ));
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        local("demo", path, async {
+            panic!("revoked lease must stop before fetching keys")
+        })
+        .await,
+        Err(ProviderError::Transport(_))
+    ));
 }

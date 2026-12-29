@@ -15,11 +15,12 @@ mod transport {
     use tokio::sync::oneshot;
     pub struct Connection {
         pub room: u64,
+        pub alerts: bool,
         pub messages: mpsc::Receiver<String>,
         pub lost: AtomicU64,
-        pub closed: oneshot::Receiver<()>,
+        pub closed: oneshot::Receiver<Option<&'static str>>,
         tail: Option<(mpsc::Sender<String>, String)>,
-        idle: Option<oneshot::Sender<()>>,
+        idle: Option<oneshot::Sender<Option<&'static str>>>,
     }
     impl Connection {
         pub fn stop_reader(&mut self) {
@@ -28,11 +29,13 @@ mod transport {
                     self.lost.fetch_add(1, Ordering::Relaxed);
                     sender.try_send(last).unwrap();
                 }
-                let _ = done.send(());
+                let _ = done.send(None);
             }
         }
     }
-    pub async fn connect(name: String) -> Result<Connection, String> {
+    pub async fn connect(
+        name: String,
+    ) -> Result<Connection, tiktools_provider_sdk::api::ProviderError> {
         assert_eq!(name, "demo");
         if std::env::var_os("KICK_FIXTURE_STARTING").is_some() {
             return std::future::pending().await;
@@ -75,10 +78,11 @@ mod transport {
         } else if reconnect {
             Some(done)
         } else {
-            done.send(()).unwrap();
+            done.send(None).unwrap();
             None
         };
         Ok(Connection {
+            alerts: false,
             room: if changed && reconnect { 43 } else { 42 },
             messages,
             lost: AtomicU64::new(if reconnect { 0 } else { 2 }),
@@ -162,6 +166,8 @@ fn check(case: Case) {
         assert_eq!(start["channel"]["id"], "@Demo");
         assert_eq!(start["channel"]["roomId"], "42");
         assert_eq!(start["capabilities"]["chat"], true);
+        assert_eq!(start["capabilities"]["follows"], false);
+        assert_eq!(start["capabilities"]["gifts"], false);
         assert_ne!(start["capabilities"]["discovery"], true);
         let gap = next();
         assert_eq!(gap["kind"], "gap");

@@ -17,7 +17,7 @@ struct Sender {
     slug: Option<String>,
 }
 
-fn valid(text: &str, limit: usize) -> bool {
+pub(crate) fn valid(text: &str, limit: usize) -> bool {
     !text.is_empty()
         && text.len() <= limit
         && text.trim() == text

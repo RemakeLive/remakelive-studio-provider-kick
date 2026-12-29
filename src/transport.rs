@@ -1,5 +1,6 @@
-//! OAuth stays with the pilot controller. Studio sees a short-lived subscription
-//! acknowledgement and signed notifications on one loopback listener.
+//! OAuth stays with the relay or local pilot controller. Each subscription has
+//! exactly one active event source.
+mod relay;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hyper::{
     body::HttpBody, server::conn::Http, service::service_fn, Body, Request, Response, StatusCode,
@@ -18,6 +19,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tiktools_provider_sdk::api::{live::LiveEventInput, ProviderError};
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot},
@@ -104,9 +106,10 @@ async fn public_key() -> Option<Vec<u8>> {
 
 pub struct Connection {
     pub room: u64,
-    pub messages: mpsc::Receiver<String>,
+    pub alerts: bool,
+    pub messages: mpsc::Receiver<LiveEventInput>,
     pub lost: Arc<AtomicU64>,
-    pub closed: oneshot::Receiver<()>,
+    pub closed: oneshot::Receiver<Option<&'static str>>,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -116,19 +119,34 @@ impl Connection {
     }
 }
 
-pub async fn connect(channel: String) -> Result<Connection, String> {
-    let root = std::env::var_os("TIKTOOLS_PROVIDER_DATA").ok_or(INACTIVE)?;
-    let path = PathBuf::from(root).join("pilot.json");
-    let lease = active(&path, &channel).ok_or(INACTIVE)?;
-    let key = timeout(Duration::from_secs(7), public_key())
+pub async fn connect(channel: String) -> Result<Connection, ProviderError> {
+    let root = std::env::var_os("TIKTOOLS_PROVIDER_DATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| ProviderError::Transport(INACTIVE.into()))?;
+    let config = relay::Config::read(&root)?;
+    relay::select(
+        config,
+        &channel,
+        local(&channel, root.join("pilot.json"), public_key()),
+    )
+    .await
+}
+
+async fn local(
+    channel: &str,
+    path: PathBuf,
+    load_key: impl std::future::Future<Output = Option<Vec<u8>>>,
+) -> Result<Connection, ProviderError> {
+    let lease = active(&path, channel).ok_or_else(|| ProviderError::Transport(INACTIVE.into()))?;
+    let key = timeout(Duration::from_secs(7), load_key)
         .await
         .ok()
         .flatten()
-        .ok_or(KEY)?;
+        .ok_or_else(|| ProviderError::RetryableTransport(KEY.into()))?;
     let listener = TcpListener::bind(ADDRESS)
         .await
-        .map_err(|_| "Kick webhook port unavailable")?;
-    listen(listener, lease, path, key, public_key)
+        .map_err(|_| ProviderError::RetryableTransport("Kick webhook port unavailable".into()))?;
+    listen(listener, lease, path, key, public_key).map_err(ProviderError::Transport)
 }
 
 struct SigningKey {
@@ -172,7 +190,7 @@ struct Receiver {
     lease: Lease,
     path: PathBuf,
     key: tokio::sync::Mutex<SigningKey>,
-    messages: mpsc::Sender<String>,
+    messages: mpsc::Sender<LiveEventInput>,
     lost: Arc<AtomicU64>,
     recent: Mutex<VecDeque<String>>,
 }
@@ -262,7 +280,7 @@ impl Receiver {
         Ok(())
     }
 
-    fn map(&self, raw: &[u8]) -> Option<String> {
+    fn map(&self, raw: &[u8]) -> Option<LiveEventInput> {
         let event: Value = serde_json::from_slice(raw).ok()?;
         let sender = &event["sender"];
         let owner = &event["broadcaster"];
@@ -277,8 +295,7 @@ impl Receiver {
             "content":event["content"], "created_at":event["created_at"],
             "sender":{"id":sender["user_id"], "username":sender["username"], "slug":sender["channel_slug"]}
         }).to_string();
-        crate::chat::decode(&data, self.lease.broadcaster)?;
-        Some(data)
+        crate::chat::decode(&data, self.lease.broadcaster)
     }
 }
 
@@ -341,9 +358,10 @@ fn listen<F: std::future::Future<Output = Option<Vec<u8>>> + Send + 'static>(
             }
         }
         tasks.shutdown().await;
-        let _ = done.send(());
+        let _ = done.send(None);
     });
     Ok(Connection {
+        alerts: false,
         room,
         messages,
         lost,
