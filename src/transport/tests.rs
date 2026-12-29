@@ -153,3 +153,29 @@ async fn rotated_key_verifies_the_same_delivery_and_bounds_refreshes() {
         Err(StatusCode::UNAUTHORIZED)
     );
 }
+
+#[tokio::test]
+async fn retries_local_key_outage_only_while_the_subscription_is_active() {
+    let path =
+        std::env::temp_dir().join(format!("kick-outage-{}-{}.json", std::process::id(), now()));
+    let mut file = std::fs::File::create_new(&path).unwrap();
+    write!(
+        file,
+        "{}",
+        json!({"channel":"demo","broadcaster":42,"subscription":"chat-1","expires":now()+75})
+    )
+    .unwrap();
+    drop(file);
+    assert!(matches!(
+        local("demo", path.clone(), async { None }).await,
+        Err(ProviderError::RetryableTransport(_))
+    ));
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        local("demo", path, async {
+            panic!("revoked lease must stop before fetching keys")
+        })
+        .await,
+        Err(ProviderError::Transport(_))
+    ));
+}

@@ -123,25 +123,29 @@ pub async fn connect(channel: String) -> Result<Connection, ProviderError> {
         .map(PathBuf::from)
         .ok_or_else(|| ProviderError::Transport(INACTIVE.into()))?;
     let config = relay::Config::read(&root)?;
-    relay::select(config, &channel, async {
-        local(&channel, root.join("pilot.json"))
-            .await
-            .map_err(ProviderError::Transport)
-    })
+    relay::select(
+        config,
+        &channel,
+        local(&channel, root.join("pilot.json"), public_key()),
+    )
     .await
 }
 
-async fn local(channel: &str, path: PathBuf) -> Result<Connection, String> {
-    let lease = active(&path, channel).ok_or(INACTIVE)?;
-    let key = timeout(Duration::from_secs(7), public_key())
+async fn local(
+    channel: &str,
+    path: PathBuf,
+    load_key: impl std::future::Future<Output = Option<Vec<u8>>>,
+) -> Result<Connection, ProviderError> {
+    let lease = active(&path, channel).ok_or_else(|| ProviderError::Transport(INACTIVE.into()))?;
+    let key = timeout(Duration::from_secs(7), load_key)
         .await
         .ok()
         .flatten()
-        .ok_or(KEY)?;
+        .ok_or_else(|| ProviderError::RetryableTransport(KEY.into()))?;
     let listener = TcpListener::bind(ADDRESS)
         .await
-        .map_err(|_| "Kick webhook port unavailable")?;
-    listen(listener, lease, path, key, public_key)
+        .map_err(|_| ProviderError::RetryableTransport("Kick webhook port unavailable".into()))?;
+    listen(listener, lease, path, key, public_key).map_err(ProviderError::Transport)
 }
 
 struct SigningKey {
