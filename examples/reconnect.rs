@@ -10,9 +10,13 @@ mod transport {
     }
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    pub async fn connect(channel: String) -> Result<real::Connection, String> {
+    use tiktools_provider_sdk::api::ProviderError;
+
+    pub async fn connect(channel: String) -> Result<real::Connection, ProviderError> {
         static FIRST: AtomicBool = AtomicBool::new(true);
-        let mut reader = real::connect(channel).await?;
+        let mut reader = real::connect(channel)
+            .await
+            .map_err(ProviderError::RetryableTransport)?;
         // connect returns only after receiving a positive subscribe reply.
         if FIRST.swap(false, Ordering::Relaxed) {
             reader.stop_reader();

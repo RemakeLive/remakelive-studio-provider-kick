@@ -28,7 +28,7 @@ pub struct Connection {
     pub room: u64,
     pub messages: mpsc::Receiver<String>,
     pub lost: Arc<AtomicU64>,
-    pub closed: oneshot::Receiver<()>,
+    pub closed: oneshot::Receiver<Option<&'static str>>,
     shutdown: Option<oneshot::Sender<()>>,
 }
 
@@ -337,7 +337,7 @@ where
             _ = shutdown_rx => {},
             _ = reader => {},
         }
-        let _ = done.send(());
+        let _ = done.send(None);
     });
     Connection {
         room,

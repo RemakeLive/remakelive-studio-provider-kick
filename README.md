@@ -1,6 +1,6 @@
 # Kick chat for RemakeLive Studio
 
-This opt-in developer pilot delivers read-only chat to the [Studio LIVE SDK](https://github.com/RemakeLive/remakelive-studio-provider-sdk). The executable accepts signed Kick webhooks for one authorized channel. Studio starts one process per subscription. There is no default bundle entry or public signed release.
+This opt-in developer pilot delivers read-only chat to the [Studio LIVE SDK](https://github.com/RemakeLive/remakelive-studio-provider-sdk). The executable reads a trusted guest relay or accepts signed Kick webhooks locally for one authorized channel. Studio starts one process per subscription. There is no default bundle entry or public signed release.
 
 ## Try it without a Kick account
 
@@ -37,6 +37,21 @@ cli=../remakelive-studio/target/debug/tiktools
 "$cli" --standalone provider link "$PWD/target/local"
 "$cli" --standalone provider info org.remakelive.kick
 ```
+
+### Connect to a trusted guest relay
+
+The default remains local only. To enable guest chat, configure an operator-approved channel on a [RemakeBackend](https://github.com/RemakeLive/RemakeBackend) deployment with the Kick relay enabled. Under the selected Studio profile create `data/providers/runtime/org.remakelive.kick/relay.json` (the provider sees this directory as `TIKTOOLS_PROVIDER_DATA`). Replace the example origin with your trusted backend.
+
+```json
+{"origin":"https://relay.example","localFallback":true}
+```
+
+Only use a relay you trust to verify signed webhooks. Its messages can drive points and automations in your profile. The origin must be a canonical HTTPS origin without a path, credentials, query or fragment. Studio sends the normalized channel slug to `POST /v1/live/kick` without account tokens or cookies. This adapter consumes live chat only. It keeps the original message ID and numeric identities across both transports.
+
+- Set `localFallback` to `false` to require the relay. Remove the file to use the local pilot alone. Restart the subscription after editing.
+- For backup, prepare the local controller described below with a separate Kick application, public HTTPS forwarding and an active subscription for the same channel. Keep the controller running. Changing the shared relay's webhook to point at one desktop disrupts every other client.
+- A network failure, an eight-second startup timeout or HTTP 502, 503 or 504 can activate the local reader. An explicit close, redirect, malformed handshake, refusal or rate limit stops the connection. The reader reconnects after 45 seconds without a complete frame or on unexpected EOF and tries the relay first. A different broadcaster ID ends the session.
+- Exactly one reader delivers events. The provider suppresses duplicate message IDs within the last 512 messages of a subscription, including reconnects. Messages sent during a switch may be lost. Live data requires Internet access in both modes. For a disconnected demonstration, use the fictional host fixture.
 
 ### Receive chat on an authorized channel
 

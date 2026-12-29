@@ -1,5 +1,6 @@
-//! OAuth stays with the pilot controller. Studio sees a short-lived subscription
-//! acknowledgement and signed notifications on one loopback listener.
+//! OAuth stays with the relay or local pilot controller. Each subscription has
+//! exactly one active event source.
+mod relay;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hyper::{
     body::HttpBody, server::conn::Http, service::service_fn, Body, Request, Response, StatusCode,
@@ -18,6 +19,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tiktools_provider_sdk::api::ProviderError;
 use tokio::{
     net::TcpListener,
     sync::{mpsc, oneshot},
@@ -106,7 +108,7 @@ pub struct Connection {
     pub room: u64,
     pub messages: mpsc::Receiver<String>,
     pub lost: Arc<AtomicU64>,
-    pub closed: oneshot::Receiver<()>,
+    pub closed: oneshot::Receiver<Option<&'static str>>,
     stop: Option<oneshot::Sender<()>>,
 }
 
@@ -116,10 +118,21 @@ impl Connection {
     }
 }
 
-pub async fn connect(channel: String) -> Result<Connection, String> {
-    let root = std::env::var_os("TIKTOOLS_PROVIDER_DATA").ok_or(INACTIVE)?;
-    let path = PathBuf::from(root).join("pilot.json");
-    let lease = active(&path, &channel).ok_or(INACTIVE)?;
+pub async fn connect(channel: String) -> Result<Connection, ProviderError> {
+    let root = std::env::var_os("TIKTOOLS_PROVIDER_DATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| ProviderError::Transport(INACTIVE.into()))?;
+    let config = relay::Config::read(&root)?;
+    relay::select(config, &channel, async {
+        local(&channel, root.join("pilot.json"))
+            .await
+            .map_err(ProviderError::Transport)
+    })
+    .await
+}
+
+async fn local(channel: &str, path: PathBuf) -> Result<Connection, String> {
+    let lease = active(&path, channel).ok_or(INACTIVE)?;
     let key = timeout(Duration::from_secs(7), public_key())
         .await
         .ok()
@@ -341,7 +354,7 @@ fn listen<F: std::future::Future<Output = Option<Vec<u8>>> + Send + 'static>(
             }
         }
         tasks.shutdown().await;
-        let _ = done.send(());
+        let _ = done.send(None);
     });
     Ok(Connection {
         room,

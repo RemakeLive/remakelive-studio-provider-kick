@@ -101,10 +101,13 @@ async fn subscribe(
             Ok(connection) => connection,
             Err(error) => {
                 if room.is_none() {
-                    return Err(ProviderError::Transport(error));
+                    return Err(error);
                 }
-                last_error = Some(error);
-                continue;
+                last_error = Some(error.to_string());
+                if matches!(error, ProviderError::RetryableTransport(_)) {
+                    continue;
+                }
+                break;
             }
         };
         if room.is_some_and(|old| old != connection.room) {
@@ -149,7 +152,11 @@ async fn subscribe(
                     continue;
                 }
                 Some(data) = connection.messages.recv() => Ok(Some(data)),
-                result = &mut connection.closed => result.map(|()| None),
+                result = &mut connection.closed => match result {
+                    Ok(None) => Ok(None),
+                    Ok(Some(reason)) => Err(reason),
+                    Err(_) => Err("reader exited unexpectedly"),
+                },
             };
             let lost = connection.lost.swap(0, Ordering::Relaxed);
             if lost > 0 {
@@ -169,8 +176,8 @@ async fn subscribe(
                 Ok(None) => break,
                 // After SessionStart even an unexpected reader failure must
                 // close the stream, after the last loss report has been sent.
-                Err(_) => {
-                    last_error = Some("reader exited unexpectedly".into());
+                Err(reason) => {
+                    last_error = Some(reason.into());
                     break 'attempts;
                 }
             };
