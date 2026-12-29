@@ -161,6 +161,8 @@ fn check(case: Case) {
         assert_eq!(start["kind"], "session_start");
         assert_eq!(start["channel"]["id"], "@Demo");
         assert_eq!(start["channel"]["roomId"], "42");
+        assert_eq!(start["capabilities"]["chat"], true);
+        assert_ne!(start["capabilities"]["discovery"], true);
         let gap = next();
         assert_eq!(gap["kind"], "gap");
         assert_eq!(gap["lost"], 2);

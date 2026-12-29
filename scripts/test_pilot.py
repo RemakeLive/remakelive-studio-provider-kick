@@ -70,6 +70,19 @@ class Controller(unittest.TestCase):
             with self.assertRaises(pilot.PilotError):
                 self.start(response)
 
+    def test_controller_lock_covers_subscription_cleanup(self):
+        responses = iter([[CHANNEL], [], APP, [CREATED], [CHAT]])
+
+        def callback(method, *args):
+            if method == "DELETE":
+                self.assertFalse(self.path.exists())
+                self.assertTrue((self.path.parent / ".pilot-lock").is_dir())
+                return
+            return next(responses)
+
+        pilot.run(callback, self.home, "demo", True, self.stop)
+        self.assertFalse((self.path.parent / ".pilot-lock").exists())
+
     def test_create_only_after_opt_in_and_cleanup_only_new_id(self):
         self.start([CHANNEL], [], APP, [CREATED], [CHAT, dict(CHAT, id="another")], None,
                    subscribe=True)

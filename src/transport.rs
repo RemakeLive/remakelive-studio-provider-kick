@@ -54,7 +54,13 @@ fn identifier(id: &str) -> bool {
 }
 
 fn active(path: &Path, channel: &str) -> Option<Lease> {
-    let lease: Lease = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > 1024 {
+        return None;
+    }
+    let lease: Lease = serde_json::from_reader(file.take(1025)).ok()?;
     (lease.channel == channel
         && lease.broadcaster > 0
         && identifier(&lease.subscription)
@@ -83,6 +89,9 @@ async fn public_key() -> Option<Vec<u8>> {
         .ok()?
         .error_for_status()
         .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if data.len() + chunk.len() > 8192 {
@@ -119,13 +128,50 @@ pub async fn connect(channel: String) -> Result<Connection, String> {
     let listener = TcpListener::bind(ADDRESS)
         .await
         .map_err(|_| "Kick webhook port unavailable")?;
-    listen(listener, lease, path, key)
+    listen(listener, lease, path, key, public_key)
+}
+
+struct SigningKey {
+    bytes: Vec<u8>,
+    next_refresh: tokio::time::Instant,
+}
+
+impl SigningKey {
+    async fn verify(
+        &mut self,
+        signed: &[u8],
+        signature: &[u8],
+        refresh: impl std::future::Future<Output = Option<Vec<u8>>>,
+    ) -> Result<(), StatusCode> {
+        let valid = |bytes: &[u8]| {
+            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, bytes)
+                .verify(signed, signature)
+                .is_ok()
+        };
+        if valid(&self.bytes) {
+            return Ok(());
+        }
+        // One shared refresh per minute bounds outbound work on bad signatures.
+        let instant = tokio::time::Instant::now();
+        if instant >= self.next_refresh {
+            self.next_refresh = instant + Duration::from_secs(60);
+            self.bytes = timeout(Duration::from_secs(3), refresh)
+                .await
+                .ok()
+                .flatten()
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            if valid(&self.bytes) {
+                return Ok(());
+            }
+        }
+        Err(StatusCode::UNAUTHORIZED)
+    }
 }
 
 struct Receiver {
     lease: Lease,
     path: PathBuf,
-    key: Vec<u8>,
+    key: tokio::sync::Mutex<SigningKey>,
     messages: mpsc::Sender<String>,
     lost: Arc<AtomicU64>,
     recent: Mutex<VecDeque<String>>,
@@ -138,7 +184,11 @@ impl Receiver {
                 && current.broadcaster == self.lease.broadcaster
         })
     }
-    async fn receive(&self, request: Request<Body>) -> Result<(), StatusCode> {
+    async fn receive(
+        &self,
+        request: Request<Body>,
+        refresh: impl std::future::Future<Output = Option<Vec<u8>>>,
+    ) -> Result<(), StatusCode> {
         if request.method() != hyper::Method::POST || request.uri().path() != "/kick" {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -178,9 +228,11 @@ impl Receiver {
             }
             signed.extend_from_slice(&chunk);
         }
-        UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, &self.key)
-            .verify(&signed, &signature)
-            .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        self.key
+            .lock()
+            .await
+            .verify(&signed, &signature, refresh)
+            .await?;
         if !self.authorized() {
             return Err(StatusCode::FORBIDDEN);
         }
@@ -230,11 +282,12 @@ impl Receiver {
     }
 }
 
-fn listen(
+fn listen<F: std::future::Future<Output = Option<Vec<u8>>> + Send + 'static>(
     listener: TcpListener,
     lease: Lease,
     path: PathBuf,
     key: Vec<u8>,
+    refresh: fn() -> F,
 ) -> Result<Connection, String> {
     let (tx, messages) = mpsc::channel(128);
     let (stop, mut shutdown) = oneshot::channel();
@@ -244,7 +297,10 @@ fn listen(
     let receiver = Arc::new(Receiver {
         lease,
         path,
-        key,
+        key: tokio::sync::Mutex::new(SigningKey {
+            bytes: key,
+            next_refresh: tokio::time::Instant::now(),
+        }),
         messages: tx,
         lost: lost.clone(),
         recent: Mutex::default(),
@@ -268,7 +324,7 @@ fn listen(
                         let service = service_fn(move |request| {
                             let receiver = receiver.clone();
                             async move {
-                                let status = match receiver.receive(request).await {
+                                let status = match receiver.receive(request, refresh()).await {
                                     Ok(()) => StatusCode::NO_CONTENT,
                                     Err(status) => status,
                                 };
@@ -295,3 +351,6 @@ fn listen(
         stop: Some(stop),
     })
 }
+
+#[cfg(test)]
+mod tests;

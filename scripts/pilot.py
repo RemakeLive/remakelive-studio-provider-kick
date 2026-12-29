@@ -200,12 +200,13 @@ def run(api, home, channel, subscribe, stop):
             if previous and current(path) == previous:
                 path.unlink()
         finally:
-            lock.rmdir()
-            if created:
-                try:
+            try:
+                if created:
                     api("DELETE", SUBSCRIPTIONS + "?" + urlencode({"id": created}))
-                except PilotError:
-                    raise PilotError("Cleanup failed. Check the app's subscriptions.") from None
+            except PilotError:
+                raise PilotError("Cleanup failed. Check the app's subscriptions.") from None
+            finally:
+                lock.rmdir()
 
 
 def main():
