@@ -15,7 +15,9 @@ use std::{
     },
     time::Duration,
 };
-use tiktools_provider_sdk::api::live::{LiveEventInput, LivePayload, ViewerInput};
+use tiktools_provider_sdk::api::live::{
+    payload::RoomNoticeData, LiveEventInput, LivePayload, ViewerInput,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     time::timeout,
@@ -248,6 +250,7 @@ fn observation(room: u64, event: &Value) -> Option<LiveEventInput> {
     let id = event["msgId"]
         .as_str()
         .filter(|v| super::identifier(v) && *v != "0")?;
+    let mut extensions = serde_json::Map::new();
     let payload = match event["type"].as_str()? {
         "chat" => {
             let data = json!({
@@ -257,6 +260,56 @@ fn observation(room: u64, event: &Value) -> Option<LiveEventInput> {
             return crate::chat::decode(&data.to_string(), room);
         }
         "social" if event["action"] == 1 => LivePayload::Follow,
+        "redemption" if event["status"] == "accepted" => {
+            let title = event["rewardTitle"]
+                .as_str()
+                .filter(|s| crate::chat::valid(s, 256))?;
+            let cost = event["cost"].as_u64().filter(|n| *n <= u32::MAX as u64)?;
+            extensions.insert("channelPointCost".into(), json!(cost));
+            if let Some(input) = event["comment"]
+                .as_str()
+                .filter(|s| crate::chat::valid(s, 2048))
+            {
+                extensions.insert("rewardInput".into(), json!(input));
+            }
+            LivePayload::RoomNotice {
+                data: Box::new(RoomNoticeData {
+                    content: title.into(),
+                    source: 0,
+                    scene: "channel_reward".into(),
+                    sub_scene: "accepted".into(),
+                    is_welcome: false,
+                    support_landscape: false,
+                    show_duration_ms: 0,
+                    schema: String::new(),
+                    signature: String::new(),
+                    signature_version: String::new(),
+                    icon_url: None,
+                }),
+            }
+        }
+        "subscription" => {
+            let kind = event["subscriptionKind"].as_str()?;
+            let months = match kind {
+                "new" | "renewal" => Some(
+                    event["months"]
+                        .as_u64()
+                        .filter(|n| (1..=u32::MAX as u64).contains(n))?,
+                ),
+                "gifts" => {
+                    let count = event["memberCount"].as_u64().filter(|n| *n > 0)?;
+                    extensions.insert("giftedSubscriptions".into(), json!(count));
+                    None
+                }
+                _ => return None,
+            };
+            extensions.insert("subscriptionKind".into(), json!(kind));
+            LivePayload::Subscription {
+                tier: None,
+                months,
+                gifted: kind == "gifts",
+            }
+        }
         "gift"
             if event["repeatCount"] == 1
                 && event["streakable"] == false
@@ -269,6 +322,12 @@ fn observation(room: u64, event: &Value) -> Option<LiveEventInput> {
             let value = amount.parse::<u64>().ok()?;
             if value == 0 || value.to_string() != amount {
                 return None;
+            }
+            if let Some(note) = event["comment"]
+                .as_str()
+                .filter(|s| crate::chat::valid(s, 2048))
+            {
+                extensions.insert("giftMessage".into(), json!(note));
             }
             // Kick v1 has no catalog ID. Preserve the exact gift name as its key.
             LivePayload::Gift {
@@ -292,7 +351,7 @@ fn observation(room: u64, event: &Value) -> Option<LiveEventInput> {
             avatar_url: None,
         }),
         payload,
-        extensions: Default::default(),
+        extensions,
     })
 }
 

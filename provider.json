@@ -5,6 +5,6 @@
   "version": "0.3.0",
   "protocol": 1,
   "executable": "tiktools-provider-kick",
-  "capabilities": ["live.ingest", "live.chat", "live.follows", "live.gifts"],
+  "capabilities": ["live.ingest", "live.chat", "live.follows", "live.gifts", "live.subscriptions", "live.roomNotices"],
   "authentication": ["guest"]
 }

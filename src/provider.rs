@@ -149,6 +149,8 @@ async fn subscribe(
                     chat: true,
                     follows: alerts,
                     gifts: alerts,
+                    subscriptions: alerts,
+                    room_notices: alerts,
                     ..Default::default()
                 },
             }
