@@ -194,7 +194,7 @@ def run(cli, home, desktop, linked, ui=None, twitch=True, adapter=None):
             raise RuntimeError("Unexpected LIVE context identity")
         if not context.get("capturedAt") or event["sourceEventId"] not in {"m1", "m2", "m3"}:
             raise RuntimeError("Missing capture time or unexpected chat identity")
-        # A native-only rule cannot borrow a Kick message for its preview.
+        # RC3 rejects retired native triggers even when a live chat is available.
         legacy = call("automation", "context", "--event-type", "tiktok.chat")
         if legacy.get("event") is not None or legacy.get("capturedAt") is not None:
             raise RuntimeError("Kick chat appeared in a native-only context")
@@ -216,8 +216,13 @@ def run(cli, home, desktop, linked, ui=None, twitch=True, adapter=None):
             if latest and latest["sourceEventId"] != event["sourceEventId"]:
                 return False
             raise RuntimeError("Action preview did not replay the captured chat")
-        if preview("tiktok.chat")["eventSource"] != "sample":
-            raise RuntimeError("Native-only action replayed an external chat")
+        retired = call("automation", "test", "--kind", "action", "--record", action,
+                       "--trigger", "tiktok.chat")
+        if (retired.get("status") != "error" or retired.get("error") != "invalid_params"
+                or retired.get("eventSource") is not None):
+            raise RuntimeError("Retired chat trigger must be rejected")
+        if preview("live.gift")["eventSource"] != "sample":
+            raise RuntimeError("Gift preview borrowed a chat event")
         return True
 
     host = start()

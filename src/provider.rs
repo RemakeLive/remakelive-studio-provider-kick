@@ -1,5 +1,3 @@
-#[path = "directory.rs"]
-mod directory;
 use crate::{chat, transport};
 use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
 use tiktools_provider_sdk::{
@@ -13,30 +11,14 @@ use tiktools_provider_sdk::{
     serve, Session,
 };
 use tokio::time::sleep;
-use tracing::warn;
 
 const ID: &str = "org.remakelive.kick";
 
 pub fn run() -> std::io::Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .try_init();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(ID, async |mut session, request| {
-        if let tiktools_provider_sdk::Request::Browse {
-            session_cookie,
-            keyword,
-            offset,
-        } = request
-        {
-            let result = directory::browse(&session_cookie, &keyword, offset).await;
-            return session
-                .send(tiktools_provider_sdk::Frame::Rooms { result })
-                .await;
-        }
+    let result = runtime.block_on(serve(ID, async |session, request| {
         session.subscribe_cooperative(request, subscribe).await
     }));
     // Tokio stdin and libcurl can outlive the one request served by this process.
@@ -118,7 +100,6 @@ async fn subscribe(
         let mut connection = match result {
             Ok(connection) => connection,
             Err(error) => {
-                warn!("Kick connect failed for '{channel}': {error}");
                 if room.is_none() {
                     return Err(ProviderError::Transport(error));
                 }
@@ -143,7 +124,6 @@ async fn subscribe(
                 },
                 capabilities: Capabilities {
                     chat: true,
-                    discovery: true,
                     ..Default::default()
                 },
             }

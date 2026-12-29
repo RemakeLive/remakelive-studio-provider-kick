@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04"]') }}
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -27,8 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --check
-      - run: cargo test --locked
+      - run: cargo test --locked --all-targets
       - run: python -B scripts/test_reconnect.py
+      - run: python -B scripts/test_pilot.py
       - run: cargo clippy --locked --all-targets -- -D warnings
   candidate:
     if: github.event_name == 'push' && github.ref_type == 'tag'

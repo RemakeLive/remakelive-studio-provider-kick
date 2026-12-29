@@ -6,7 +6,7 @@ mod provider;
 
 mod transport {
     mod real {
-        include!("../src/transport.rs");
+        include!("reconnect/guest.rs");
     }
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,5 +22,8 @@ mod transport {
 }
 
 fn main() -> std::io::Result<()> {
+    if std::env::args().nth(1).as_deref() != Some("--kick-approved") {
+        return Err(std::io::Error::other("Written Kick approval required"));
+    }
     provider::run()
 }

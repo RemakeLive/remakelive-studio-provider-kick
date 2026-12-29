@@ -1,6 +1,28 @@
 # Kick chat for RemakeLive Studio
 
-Experimental read-only provider for the [RemakeLive Studio LIVE SDK](https://github.com/RemakeLive/remakelive-studio-provider-sdk). Each subscription starts a separate process. The provider resolves the channel over HTTP, negotiates a Centrifugo realtime connection with Kick's web API, and subscribes to the channel's chatroom. Guest discovery and chat have been exercised on Linux with a public channel. No signed release is available.
+This opt-in developer pilot delivers read-only chat to the [Studio LIVE SDK](https://github.com/RemakeLive/remakelive-studio-provider-sdk). The executable accepts signed Kick webhooks for one authorized channel. Studio starts one process per subscription. There is no default bundle entry or public signed release.
+
+## Try it without a Kick account
+
+Run the offline checks with Rust, OpenSSL 3 and Python 3.11 or later.
+
+```sh
+cargo test --locked --all-targets
+python3 -B scripts/test_pilot.py
+python3 -B scripts/test_reconnect.py
+```
+
+These checks include signed HTTP deliveries on loopback, key rotation, rejected messages, replay, controller cleanup, idle shutdown and queue saturation. To drive the actual RC3 desktop with fictional messages, see [offline host acceptance](#offline-host-acceptance).
+
+## Verify a random live stream
+
+[Create a Kick app](https://github.com/KickEngineering/KickDevDocs/blob/main/getting-started/kick-apps-setup.md) and enable 2FA. The following read-only check samples one entry from the first page of up to 25 [active livestreams](https://github.com/KickEngineering/KickDevDocs/blob/main/apis/livestreams.md) and compares its broadcaster ID with the channel lookup. It prints counts only, never opens chat and needs no webhook.
+
+```sh
+python3 -B scripts/pilot.py --check-feed --client-credentials
+```
+
+Enter the client ID and secret at the hidden terminal prompts. Omit `--client-credentials` if you already have a suitable access token. Keep credentials out of command arguments, Studio, logs and source control. Only run this controller on the app owner's trusted machine.
 
 ## Try a local build
 
@@ -16,15 +38,21 @@ cli=../remakelive-studio/target/debug/tiktools
 "$cli" --standalone provider info org.remakelive.kick
 ```
 
-Launch RemakeLive Studio with the same TIKTOOLS_HOME. In Connections, choose Kick and enter the name of a channel you have permission to test. Check the feed, reconnect and disconnect while chat is idle. Unlink the local build after closing the host with `"$cli" --standalone provider unlink org.remakelive.kick`. Local links trust subsequent changes in that directory.
+### Receive chat on an authorized channel
 
-## Transport and testing
+1. Use a dedicated Kick test app and get permission from the broadcaster. Configure the app's HTTPS webhook to forward only POST requests for `/kick` to `http://127.0.0.1:17847/kick` on this machine. Keep the body and Kick headers intact. Disable request body logging. Only one pilot can listen on this port.
+2. With the same isolated profile, start the controller below. It looks up the exact channel and requires a confirmed [chat.message.sent v1 webhook](https://github.com/KickEngineering/KickDevDocs/blob/main/events/subscribe-to-events.md). Replace `your-channel` with the bare channel slug.
 
-The adapter resolves the channel, negotiates the realtime connection, fetches a guest token and waits for subscription acknowledgement within an eight-second startup budget; failures name the stage that failed (resolve, negotiate, token, connect or subscribe). It refreshes the token before it expires, replies to server pings, keeps the original channel ID, reports the resolved room separately, and rejects events from other rooms. It remembers the most recent 512 message IDs across up to three reconnects. The incoming queue holds 128 entries and overflow is reported as a gap. Closing the host pipe ends the process.
+```sh
+python3 -B scripts/pilot.py --client-credentials --home "$TIKTOOLS_HOME" --consenting-channel your-channel
+```
 
-Run `cargo test --locked` for offline checks of payload bounds, the executable handshake, invalid input and a subprocess chat replay with a simulated transport. The manual workflow adds Windows checks. No credentials or live Kick traffic are needed for tests. To pilot against live Kick traffic, link the local build as above, connect a channel in RemakeLive Studio, and confirm chat events arrive in the feed.
+3. If the test app has no subscription, explicitly add `--subscribe` to create one for the test. Leave the controller running. Start Studio with the same `TIKTOOLS_HOME`, choose **Connections → Kick**, enter the channel and connect. Check the live feed using a non-sensitive test message. Studio can persist messages, identities, points and automation history in this profile.
+4. Disconnect and press Ctrl+C in the controller. The controller removes only subscriptions it created. If interrupted, check the Kick dashboard for leftover subscriptions before starting again. Close Studio, unlink with `"$cli" --standalone provider unlink org.remakelive.kick` and discard the test profile when done. Local links trust subsequent changes in that directory.
 
-Follow the [pilot checklist](https://github.com/RemakeLive/remakelive-studio/issues/307) before distribution. Sending messages, moderation and authenticated access are outside this pilot.
+The controller checks authorization every 30 seconds and writes a non-secret acknowledgement valid for 75 seconds to the provider's runtime directory. The SDK's guest setting means that **Studio supplies no credentials**. The controller still requires OAuth. The broadcaster ID is the stable room identifier for this transport. The receiver [verifies Kick signatures](https://github.com/KickEngineering/KickDevDocs/blob/main/events/webhook-security.md) over the original bytes, checks delivery time within five minutes and validates subscription, channel and broadcaster. Synchronize the host clock. The receiver bounds requests to 64 KiB and 16 concurrent connections. A 128-entry queue reports overflow through Gap. Delivery and chat deduplication each remember 512 IDs.
+
+The old guest socket experiment is isolated under `examples/reconnect`. Never package it. Live use requires prior written approval from Kick for undocumented interfaces and the channel owner's consent. The production executable has no guest socket fallback or web directory scanner.
 
 Native Kick markers such as `[emote:37236:ThisIsFine]` remain in the original comment for text-only clients. The optional `chatEmotes` extension describes up to 64 occurrences with UTF-16 offsets, the exact marker and a Kick image URL. Malformed markers stay plain text. The subprocess test also checks queued messages at disconnect, duplicate suppression across reconnect and host EOF on the idle replacement connection.
 
@@ -57,7 +85,7 @@ corruption rejection, upgrade and rollback, disabled startup, IPC reconnect,
 three distinct live.chat feed entries and credits despite a replay, UTF-16
 emote placement, idle disconnect, retained points and installation after
 a host restart, and removal. It also checks that the rule editor can replay a
-captured Kick message through `live.chat`, that `tiktok.chat` falls back to sample
+captured Kick message through `live.chat`, that retired `tiktok.chat` is rejected and `live.gift` uses sample
 data, and that restarting clears the preview and its timestamp. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
@@ -85,19 +113,19 @@ running host's provider inventory before and after removal. No live account
 or active desktop session is needed.
 
 ```sh
-dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py /path/to/tiktools --desktop /path/to/TikTools
+dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py /path/to/tiktools --desktop /path/to/RemakeLive-Studio
 ```
 
 On a disposable Windows x64 runner with WebView2 installed, use PowerShell.
 
 ```powershell
-python -B scripts/host-smoke.py C:\tools\tiktools.exe --desktop C:\portable\TikTools
+python -B scripts/host-smoke.py C:\tools\tiktools.exe --desktop C:\portable\RemakeLive-Studio
 ```
 
 The Windows desktop check verifies the portable archive against a pinned
 SHA-256 and runs both installation modes. The signing key created in the
 temporary profile is only for the fixture. The check uses the real desktop
-and named pipe with simulated chat. It does not validate guest access or
+and named pipe with simulated chat. It does not validate live OAuth access or
 authorize distribution.
 
 For the interactive Linux check, install PyGObject with the AT-SPI 2.0
@@ -105,7 +133,7 @@ typelib, the AT-SPI registry daemon, dbus-run-session, xvfb-run, xauth and
 xdotool. Run the script with the Python interpreter that has PyGObject.
 
 ```sh
-python3 -B scripts/desktop_ui.py /path/to/tiktools /path/to/TikTools
+python3 -B scripts/desktop_ui.py /path/to/tiktools /path/to/RemakeLive-Studio
 ```
 
 The script starts private Xvfb and D-Bus sessions. It runs once with no
@@ -116,28 +144,3 @@ switch. The host checks points, automation replay, restart and unlink over IPC.
 Each JSON result measures time from Connect to the first session, disconnect
 and shutdown in milliseconds. The fixture deliberately reports two lost
 events. These numbers describe a local simulation with no live channel.
-
-### Guest directory
-
-A protocol v1 Browse request with an empty session cookie reads the public
-directory at [Kick Browse](https://kick.com/browse). The optional keyword filters that page by channel
-or title. This is a snapshot of public listings, not an exhaustive search.
-The page can change format or become unavailable. No browser cookie or API
-key is needed. Manual chat entry remains available independently.
-
-With a compatible running RemakeLive Studio host and this provider linked, use
-`tiktools --json provider channels org.remakelive.kick`. Choose a
-`uniqueId` and connect explicitly. Directory identifiers are hints only.
-The live transport supplies the authoritative chat room.
-
-### Consenting channel pilot
-
-Run `python3 scripts/reconnect.py --consenting-channel LOGIN` with permission
-from a channel owner. This manual example drops the first acknowledged reader,
-requires a second subscription to the same room, and closes stdin. It records
-no chat text. Never package the example. Offline tests use a loopback peer.
-
-A protected version tag at the current main commit runs both platform suites and the pinned SDK release
-workflow. The repository must have an Ed25519 signing identity configured as
-`PROVIDER_ED25519_PKCS8` (base64 DER). Verify both target signatures with the
-independently provisioned public key before installation. Kick remains opt-in.
